@@ -20,11 +20,18 @@
 //   4. register the lifecycle hooks — the present gate (GEPacing) and the
 //      renderer's suspend/resume, which are what stop an eglSwapBuffers into a
 //      CAMetalLayer drawable the system has taken back;
-//   5. hand off to SDL_UIKitRunApp, which brings up UIApplication and calls
-//      back into geSDLMain on the same thread;
+//   5. UIApplicationMain with OUR app delegate (GEAppDelegate,
+//      GESceneDelegate.m). When the window scene connects, GESceneDelegate asks
+//      for the engine boot, which runs geSDLMain one run-loop hop later;
 //   6. in geSDLMain, start the graft watch (GEShell.h explains why the graft is
 //      load-bearing and why it cannot be done once at scene-connect time), then
-//      geEngineMain(), which never returns.
+//      geEngineMain(), which returns once `ge-sim` owns the game loop (round 26).
+//
+// 1.1.0 (SDL3): not SDL_RunApp. SDL3's own scene
+// delegate answers application:configurationForConnectingSceneSession: and that
+// answer beats the plist's UISceneDelegateClassName, so GESceneDelegate would
+// silently never be used: no save flush on resign-active, no AirDrop ROM
+// import, no audio/overlay re-assert.
 //
 // Round 8a added, between 5 and 6: the shell's own services (defaults, audio
 // session, controller watch, dev bridge), then ONBOARDING — which blocks in
@@ -33,7 +40,7 @@
 // there is no "the app vanished a second after launch" path any more.
 //
 // Round 45 (Phase 6 M1): steps 1-4 are geShellPrepare(), shared by both entry
-// points. iOS keeps main() -> SDL_UIKitRunApp; visionOS has no main() here at
+// points. iOS keeps main() -> UIApplicationMain; visionOS has no main() here at
 // all - app/vision3d/GEVisionApp.swift is its @main and GEHostViewController
 // calls geShellPrepare() + geSDLMain() (docs/port-ios/64 §2.1, PD D-047).
 #import <UIKit/UIKit.h>
@@ -45,15 +52,12 @@
 #include <signal.h>
 #include <unistd.h>
 
-// SDL_main.h does `#define main SDL_main` on iOS, which would quietly rename
-// the function below and leave the executable with no entry point at all
-// ("Undefined symbols: _main", referenced from <initial-undefines>). We provide
-// main() ourselves and call SDL_UIKitRunApp() by hand, which is the whole of
-// what SDL2main's iOS main() does. (PD docs/build.md §Traps.)
+// SDL_main.h does `#define main SDL_main` on iOS and, in SDL3, also defines a
+// main() of its own in the including file. We provide main() ourselves, so
+// SDL_MAIN_HANDLED turns both off. (PD docs/build.md §Traps.)
 #define SDL_MAIN_HANDLED 1
-#include <SDL.h>
-#include <SDL_main.h>
-#include <SDL_hints.h>
+#include <SDL3/SDL.h>
+#include <SDL3/SDL_main.h>
 
 #import "GEShell.h"
 #import "GEPacing.h"
@@ -66,6 +70,7 @@
 #import "GEInput.h"
 #import "GEXbla.h"
 #import "GEVision.h"
+#import "GESceneDelegate.h"   // GEAppDelegate (iOS)
 #if TARGET_OS_VISION
 #import "GEVision3D.h"   // round 48: geVision3dReconcileForeground
 #endif
@@ -132,7 +137,11 @@ static NSArray<NSString *> *geArgsFromFile(NSString *docs)
  * R9A-5 (doc 16 §7). portRootFopen() reads fall back to the bundle, but
  * gamecontrollerdefault.txt and Data/shaders_base.txt are opened through
  * portRootPath() (Documents only, no fallback), so a first run copies them
- * from the bundle. Never overwrites: a player may edit either in Files.
+ * from the bundle. The pad layouts are never overwritten: a player may edit
+ * them in Files. shaders_base.txt is ours, the list of programs to compile
+ * ahead of use, and each release records it again: an old copy left by an
+ * earlier version would leave the new release's programs to compile in the
+ * middle of play. So it is replaced whenever it differs from the bundle's.
  */
 static void geSeedDocuments(NSString *docs)
 {
@@ -145,8 +154,15 @@ static void geSeedDocuments(NSString *docs)
 	for (NSArray<NSString *> *p in pairs) {
 		NSString *from = [bundle stringByAppendingPathComponent:p[0]];
 		NSString *to = [docs stringByAppendingPathComponent:p[1]];
-		if ([fm fileExistsAtPath:to] || ![fm fileExistsAtPath:from]) {
+		if (![fm fileExistsAtPath:from]) {
 			continue;
+		}
+		if ([fm fileExistsAtPath:to]) {
+			const BOOL ours = [p[0] isEqualToString:@"shaders_base.txt"];
+			if (!ours || [fm contentsEqualAtPath:from andPath:to]) {
+				continue;
+			}
+			[fm removeItemAtPath:to error:NULL];
 		}
 		[fm createDirectoryAtPath:to.stringByDeletingLastPathComponent
 		  withIntermediateDirectories:YES attributes:nil error:NULL];
@@ -224,14 +240,12 @@ int geSDLMain(int argc, char *argv[])
 	@autoreleasepool {
 		UIApplication.sharedApplication.idleTimerDisabled = YES;
 
-		// SDL's UIKitRunApp chdir()s to the app BUNDLE before calling us,
-		// undoing the chdir(Documents) main() did. That matters because the
-		// port still has CWD-relative output paths — GE_PCDUMP's ppm/ and the
-		// bridge's `screenshot` among them — and on the SIMULATOR the bundle
-		// is writable, so the frames land inside GoldenEye64.app and the only
-		// symptom is a file that is not where anyone looks. On a DEVICE the
-		// bundle is read-only and the same code silently writes nothing at
-		// all. Put the CWD back, here, after SDL has had its turn.
+		// The CWD must be Documents: the port still has CWD-relative output
+		// paths (GE_PCDUMP's ppm/ and the bridge's `screenshot` among them).
+		// geShellPrepare() already did this; SDL's own delegates chdir() to the
+		// app BUNDLE, where a simulator writes the frames nobody then finds and
+		// a device silently writes nothing. Ours do not (1.1.0), but this
+		// costs nothing and holds whoever starts the app.
 		chdir(GEShell.shared.documentsPath.fileSystemRepresentation);
 
 		// Upstream's inputInit() turns on every SDL HIDAPI driver hint, Steam
@@ -243,14 +257,13 @@ int geSDLMain(int argc, char *argv[])
 		// HIDAPI on iOS only ever meant Steam Controllers over BLE; pads arrive
 		// through GCController and SDL's own iOS joystick backend. OVERRIDE
 		// priority outranks the engine's later plain SDL_SetHint calls.
+		// Second guard since 1.1.0: scripts/build-sdl3.sh compiles HIDAPI
+		// out of the iOS and visionOS slices altogether.
 		SDL_SetHintWithPriority(SDL_HINT_JOYSTICK_HIDAPI, "0", SDL_HINT_OVERRIDE);
 		SDL_SetHintWithPriority(SDL_HINT_JOYSTICK_HIDAPI_STEAM, "0", SDL_HINT_OVERRIDE);
-		// Midas round 9b: Midas's input_pc.c opens EVERY SDL joystick, and
-		// SDL's iOS backend offers the accelerometer as one by default — it
-		// took player 1 on the first simulator launch ("raw joystick 'iOS
-		// Accelerometer' -> player 1"), which would steer Bond by tilting
-		// the phone. The donor never opened raw joysticks, so it never had to.
-		SDL_SetHintWithPriority(SDL_HINT_ACCELEROMETER_AS_JOYSTICK, "0", SDL_HINT_OVERRIDE);
+		// (Round 9b also turned off SDL2's accelerometer-as-joystick, which took
+		// player 1. SDL3 has neither the hint nor the device: motion is the
+		// separate SDL_INIT_SENSOR API.)
 
 		// Order matters. Defaults first (everything else reads them); the
 		// audio session before SDL opens a device, so our category is the one
@@ -307,8 +320,8 @@ int geSDLMain(int argc, char *argv[])
  * Everything main() did before handing the process to SDL, in one function
  * both entry points call (round 45, Phase 6 M1; PD's pdShellPrepare, D-047).
  *
- * On iOS, main() below runs this and then SDL_UIKitRunApp, which brings up
- * UIApplication and calls back into geSDLMain. On visionOS there is no main()
+ * On iOS, main() below runs this and then UIApplicationMain, and the scene
+ * delegate's connect starts geSDLMain (geIosScheduleEngineBoot). On visionOS there is no main()
  * at all: an ImmersiveSpace can only be declared by a SwiftUI `App`, so
  * app/vision3d/GEVisionApp.swift owns the process entry and
  * GEHostViewController calls this and then geSDLMain directly, from a run-loop
@@ -393,10 +406,53 @@ char **geShellPrepare(int argc, char *argv[], int *outArgc)
 }
 
 #if !TARGET_OS_VISION
+static int s_bootArgc = 0;
+static char **s_bootArgv = NULL;
+
+/**
+ * What SDL2's postFinishLaunch did around SDL_main, ours since 1.1.0. The
+ * event pump is on while the engine may still be running on the main thread
+ * (boot, and the whole game with Pacing.SimThread 0); geIosSimThreadStart turns
+ * it off as soon as `ge-sim` takes over.
+ */
+static void geIosBootEngine(void)
+{
+	SDL_SetMainReady();
+	SDL_SetiOSEventPump(true);
+	const int rc = geSDLMain(s_bootArgc, s_bootArgv);
+	SDL_SetiOSEventPump(false);
+	GELog(@"[scene] geSDLMain returned %d — main thread back to UIKit", rc);
+}
+
+/**
+ * Start the engine one run-loop hop from now, once per process. Called by
+ * GESceneDelegate when the window scene connects: SDL3 creates its window ON a
+ * scene, so there has to be one first, and a second connect (the scene thrown
+ * away and restored) must not boot a second engine.
+ *
+ * A run-loop TIMER, not dispatch_async(main): onboarding runs a nested run loop
+ * inside geSDLMain, and from inside a main-queue block that loop could never
+ * drain the main queue (GEHostViewController viewDidAppear: has the history).
+ */
+void geIosScheduleEngineBoot(void)
+{
+	static BOOL scheduled = NO;
+	if (scheduled) {
+		return;
+	}
+	scheduled = YES;
+	NSTimer *t = [NSTimer timerWithTimeInterval:0.0 repeats:NO block:^(NSTimer *timer) {
+		(void)timer;
+		geIosBootEngine();
+	}];
+	[NSRunLoop.mainRunLoop addTimer:t forMode:NSDefaultRunLoopMode];
+}
+
 int main(int argc, char *argv[])
 {
-	int n = 0;
-	char **argvOut = geShellPrepare(argc, argv, &n);
-	return SDL_UIKitRunApp(n, argvOut, geSDLMain);
+	s_bootArgv = geShellPrepare(argc, argv, &s_bootArgc);
+	@autoreleasepool {
+		return UIApplicationMain(argc, argv, nil, NSStringFromClass(GEAppDelegate.class));
+	}
 }
 #endif

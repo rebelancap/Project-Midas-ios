@@ -151,7 +151,7 @@ void videoRequestScreenshot(void) {}          /* port/src/video.c */
 /* ---- donor config switches (port/src/config.c / video.c) --------------- */
 s32 portNoHitFlash = 0;          /* donor default 0 == Midas */
 f32 portScreenShakeScale = 1.0f; /* donor default 1.0 == Midas */
-s32 portSkipIntro = 0;           /* donor default 0 == Midas */
+/* portSkipIntro: a function upstream since 1.1.0 (video.c; weak default in port_weak_defaults.c) */
 int portWideSpans(void) { return 0; }            /* donor default 1; Midas has no D-052 spans */
 int portAspectWideBackdrops(void) { return 0; }  /* Midas-only switch, gbi_extension.h (D-M02) */
 

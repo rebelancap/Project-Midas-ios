@@ -19,7 +19,7 @@
  * w0 = G_FLOATVTX_EXT << 24 | dest_index << 16 | count, w1 = PortFloatVtx *
  * (a host pointer into the dyn pool). s/t are in Vtx.tc units (S10.5, before
  * gSPTexture scaling). Unlit, unfogged, unculled only -- the sky's state. */
-#define G_FLOATVTX_EXT 0x47
+#define G_FLOATVTX_EXT 0x57 /* was 0x47 = G_DXLU_WORLDEND_EXT. fast3d has no handler: the only emitter, sky.c skyPortRenderPoly, has no caller */
 
 typedef struct PortFloatVtx {
     float x, y, z, w;   /* clip space */

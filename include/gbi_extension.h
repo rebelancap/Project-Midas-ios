@@ -319,26 +319,13 @@ extern int portWideSpans(void);
  *   G_SETTILEOFFSET_EXT w0 low 3 bits = tile, w1 = s16 s << 16 | s16 t, in
  *                       1/512ths of a texel subtracted from the tile origin */
 #ifdef PORT
-/* Midas round 12 (XBLA step 3, docs/port-ios/21 R12-2): 0x49 is already Midas's
- * own G_DXLU_GROUP_EXT (port/fast3d/gbiex_compat.h; src/game/bg.c, chrprop.c and
- * explosion.c emit it as a literal), so the depth bias takes the free 0x50 here.
- * Every Bean file emits it by this name; port/fast3d/gbiex_compat.h repeats the
- * same values for fast3d, which does not include this header. */
-#define G_SETDEPTHBIAS_EXT  0x50
-#else
-#define G_SETDEPTHBIAS_EXT  0x49
+/* G_SETDEPTHBIAS_EXT, G_SETTILEOFFSET_EXT, G_HDMESH_EXT (Route B, D-120) and
+ * G_CHRLIGHT_EXT (round 32c, D-300): port/include/port_dlops.h, shared with
+ * fast3d, which does not include this header. */
+#include "port_dlops.h"
 #endif
-#define G_SETTILEOFFSET_EXT 0x4d
-/* Route B (D-120): w1 = host pointer to a struct GfxHdMeshDraw
- * (port/include/hdmesh.h) - one indexed draw of a built room's static mesh */
-#define G_HDMESH_EXT        0x4e
 /* gSPMatrix parameter bit: the matrix is 16 host floats, not N64 fixed point */
 #define G_MTX_FLOATS_EXT    0x20
-#ifdef PORT
-/* Round 32c (D-300), the donor's port/include/chrlight.h: HD character lights
- * (w1 = host pointer to a GfxChrLight). Same value as chrlight.h. */
-#define G_CHRLIGHT_EXT      0x4f
-#endif
 #ifdef PORT
 /* ------------------------------------------------------------------------ */
 /* DISPLAY-LIST CLASS TAGS (visionOS stereo 3D, Phase 6 M3, round 47;       */

@@ -34,18 +34,18 @@
 /* Plain hex (no suffix, no parentheses): segments.c stringifies them into
  * `.set` directives. Every image starts 16 KB aligned. */
 #define PORT_GUEST_SEGIMG_BASE        0x1F000000
-#define PORT_SEGIMG_ANIM_ENTRIES      0x1F000000 /* 0x169EC0 */
-#define PORT_SEGIMG_ANIM_DATA         0x1F170000 /* 0x00E7E0 */
-#define PORT_SEGIMG_FONT_GOTHIC       0x1F180000 /* 0x0024B0 */
-#define PORT_SEGIMG_FONT_ZURICH       0x1F184000 /* 0x003540 */
-#define PORT_SEGIMG_FONTDL            0x1F188000 /* 0x0000C0 */
-#define PORT_SEGIMG_FONTDL_END        0x1F1880C0
-#define PORT_SEGIMG_RARELOGO          0x1F18C000 /* 0x006800 (0x67F0 ALIGN64) */
-#define PORT_SEGIMG_JFONT             0x1F194000 /* 0x00B700 */
-#define PORT_SEGIMG_EFONT             0x1F1A0000 /* 0x001A80 */
-#define PORT_SEGIMG_GLOBALIMAGETABLE  0x1F1A4000 /* 0x001400 */
-#define PORT_SEGIMG_ALT_START         0x1F1A8000 /* 0x000010 (init.c, never taken) */
-#define PORT_SEGIMG_END               0x1F1AC000
+#define PORT_SEGIMG_ANIM_ENTRIES      0x1F000000 /* stock 0x169EC0; room for ROMDATA_ANIM_ENTRIES_CAP (0x200000) */
+#define PORT_SEGIMG_ANIM_DATA         0x1F200000 /* stock 0x00E7E0; room for that + ROMDATA_ANIM_DATA_CAP (0x4E7E0) */
+#define PORT_SEGIMG_FONT_GOTHIC       0x1F250000 /* 0x0024B0 */
+#define PORT_SEGIMG_FONT_ZURICH       0x1F254000 /* 0x003540 */
+#define PORT_SEGIMG_FONTDL            0x1F258000 /* 0x0000C0 */
+#define PORT_SEGIMG_FONTDL_END        0x1F2580C0
+#define PORT_SEGIMG_RARELOGO          0x1F25C000 /* 0x006800 (0x67F0 ALIGN64) */
+#define PORT_SEGIMG_JFONT             0x1F264000 /* 0x00B700 */
+#define PORT_SEGIMG_EFONT             0x1F270000 /* 0x001A80 */
+#define PORT_SEGIMG_GLOBALIMAGETABLE  0x1F274000 /* 0x001400 */
+#define PORT_SEGIMG_ALT_START         0x1F278000 /* 0x000010 (init.c, never taken) */
+#define PORT_SEGIMG_END               0x1F27C000
 #define PORT_GUEST_SEGIMG_LIMIT       0x20000000
 
 /* The live pointer behind an absolute segment symbol. */

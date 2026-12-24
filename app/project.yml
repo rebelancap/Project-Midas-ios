@@ -9,13 +9,13 @@
 # Division of labour (PD's D-009, inherited): CMake cross-builds the engine into
 # build-ios-{sim,device}/libmidas.a (scripts/build-ios.sh); this project
 # is only the bundle — the shell sources, the Info.plist, the ANGLE
-# xcframeworks, the static SDL2, the signing and the OTA export. Regenerate
+# xcframeworks, the static SDL3, the signing and the OTA export. Regenerate
 # with `xcodegen generate` from app/ (scripts/build-ios.sh does it); never edit
 # the .xcodeproj, it is generated and gitignored.
 #
 # The per-configuration search paths are what select device vs simulator:
-# $(PLATFORM_NAME) is iphoneos or iphonesimulator and the work/deps-* symlinks
-# are named to match, while GE_SLICE picks the engine build dir.
+# $(PLATFORM_NAME) is iphoneos or iphonesimulator and the work/deps-sdl3-* dirs
+# (scripts/build-sdl3.sh) are named to match, while GE_SLICE picks the engine build dir.
 name: ProjectMidas
 options:
   bundleIdPrefix: com.rebelancap
@@ -45,10 +45,9 @@ settings:
     GE_PUBLIC_VALUE: "1"
     HEADER_SEARCH_PATHS:
       - "$(SRCROOT)/ios"
-      - "$(SRCROOT)/../work/deps-$(PLATFORM_NAME)/include"
-      - "$(SRCROOT)/../work/deps-$(PLATFORM_NAME)/include/SDL2"
+      - "$(SRCROOT)/../work/deps-sdl3-$(PLATFORM_NAME)/include"
     LIBRARY_SEARCH_PATHS:
-      - "$(SRCROOT)/../work/deps-$(PLATFORM_NAME)/lib"
+      - "$(SRCROOT)/../work/deps-sdl3-$(PLATFORM_NAME)/lib"
       - "$(SRCROOT)/../build-ios-$(GE_SLICE)"
 targets:
   ProjectMidas:
@@ -104,7 +103,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.rebelancap.projectmidas
         PRODUCT_NAME: ProjectMidas
         INFOPLIST_FILE: ios/Info.plist
-        # Versioning (~/dev/CLAUDE.md §Versioning): the ONE source of truth is
+        # Versioning: the ONE source of truth is
         # the repo's VERSION + DEV_ITERATION files, never a number typed here
         # and never one read back out of a built app (reading a version out of
         # an archive is how four wrong versions got published in this family).
@@ -116,23 +115,22 @@ targets:
         # build-ios-sim vs build-ios-device, by the SDK in use.
         GE_SLICE: device
         GE_SLICE[sdk=iphonesimulator*]: sim
-        # -lz for the SDK's zlib; SDL2main is NOT linked (the shell owns main()
-        # and calls SDL_UIKitRunApp itself, which is all SDL2main would do).
-        OTHER_LDFLAGS: "-lmidas -lSDL2 -lz -lc++"
+        # -lz for the SDK's zlib. The shell owns main() and calls
+        # UIApplicationMain itself (ge_ios_main.m), not SDL_RunApp.
+        OTHER_LDFLAGS: "-lmidas -lSDL3 -lz -lc++"
     dependencies:
       - sdk: UIKit.framework
-      # ANGLE supplies every gl* the renderer calls. OpenGLES.framework is
-      # linked AFTER it, and only because SDL2's iOS backend still references
-      # EAGL symbols; the linker searches in order, so the core gl* entry
-      # points still bind to ANGLE (dhewm3-ios D-011, same arrangement — get
-      # this order wrong and SDL's EAGL symbols win).
+      # ANGLE supplies every gl* the renderer calls. NO OpenGLES.framework and no
+      # CoreBluetooth.framework since 1.1.0: our SDL3 is built with
+      # SDL_OPENGLES and SDL_HIDAPI off (scripts/build-sdl3.sh), so nothing
+      # references either. Do not add OpenGLES back: its gl* would compete with
+      # ANGLE's by link order.
       - framework: ../work/angle-xcframeworks/libGLESv2.xcframework
         embed: true
         codeSign: true
       - framework: ../work/angle-xcframeworks/libEGL.xcframework
         embed: true
         codeSign: true
-      - sdk: OpenGLES.framework
       - sdk: QuartzCore.framework
       - sdk: Metal.framework
       - sdk: MetalKit.framework
@@ -142,7 +140,6 @@ targets:
       - sdk: CoreGraphics.framework
       - sdk: CoreHaptics.framework
       - sdk: CoreMotion.framework
-      - sdk: CoreBluetooth.framework
       - sdk: GameController.framework
       - sdk: Foundation.framework
       - sdk: UniformTypeIdentifiers.framework
@@ -229,9 +226,9 @@ targets:
           # round 46: EGL/eglext_angle.h + GLES3 for GEEyeTargets.mm only
           - "$(SRCROOT)/../work/angle-include"
         LIBRARY_SEARCH_PATHS:
-          - "$(SRCROOT)/../work/deps-$(PLATFORM_NAME)/lib"
+          - "$(SRCROOT)/../work/deps-sdl3-$(PLATFORM_NAME)/lib"
           - "$(SRCROOT)/../build-visionos-$(GE_SLICE)"
-        OTHER_LDFLAGS: "-lmidas -lSDL2 -lz -lc++"
+        OTHER_LDFLAGS: "-lmidas -lSDL3 -lz -lc++"
     dependencies:
       - sdk: UIKit.framework
       # Its own pair of xcframeworks (xros + xrsimulator slices), so the iOS
@@ -242,11 +239,8 @@ targets:
       - framework: ../work/angle-xcframeworks-visionos/libEGL.xcframework
         embed: true
         codeSign: true
-      # NO OpenGLES.framework: it does not exist on visionOS. The iOS target
-      # links it only for SDL2's EAGL references; the xrOS SDL2 is built with
-      # SDL_OPENGLES=OFF and has none (scripts/build-sdl2-visionos.sh).
-      # No CoreBluetooth either: SDL_HIDAPI is OFF in the xrOS SDL2, which is
-      # the only thing that ever touched it.
+      # NO OpenGLES.framework (it does not exist on visionOS) and no
+      # CoreBluetooth, as on iOS above.
       - sdk: QuartzCore.framework
       - sdk: Metal.framework
       - sdk: MetalKit.framework

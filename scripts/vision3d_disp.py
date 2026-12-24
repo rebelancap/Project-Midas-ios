@@ -141,14 +141,32 @@ def pair_diff(out, base):
             "bbox": d.getbbox(), "max": max(i for i, v in enumerate(h) if v)}
 
 
-def sky_mask(png, margin=16):
-    """clean sky: strongly blue pixels at least `margin` px from any other pixel.
-    Round 51: without the margin the energy ranking picked tiles holding a few
-    tree-branch tips (world, crossed at about -U), which then won the NCC over
-    the smooth sky; that was the 'alias' M3 failed on in round 50 (doc 71)."""
+def _boxmean(a, r):
+    """mean over a (2r+1)^2 window, edge-padded (cumulative sums)"""
+    p = np.pad(a, r + 1, mode='edge').astype(np.float64)
+    c = p.cumsum(0).cumsum(1)
+    n = 2 * r + 1
+    s = c[n:, n:] - c[:-n, n:] - c[n:, :-n] + c[:-n, :-n]
+    return (s / (n * n))[:a.shape[0], :a.shape[1]]
+
+
+def sky_mask(png, margin=16, sat=30, lum=110, std=6.0):
+    """clean sky: strongly blue pixels, or pale SMOOTH ones (round 63: the XBLA
+    sky dome's cloud cap is grey-white, R63-3 in doc 83; snow is pale too but
+    textured, so the local 9x9 std keeps it out), at least `margin` px from any
+    other pixel. Round 51: without the margin the energy ranking picked tiles
+    holding a few tree-branch tips (world, crossed at about -U), which then won
+    the NCC over the smooth sky; that was the 'alias' M3 failed on in round 50
+    (doc 71). On the round-60 run (GoldenEye's navy sky) the widened mask picks
+    the same 43 tiles and the same 15.10 px as the blue-only one."""
     rgb = np.asarray(Image.open(png).convert('RGB'), dtype=np.int32)
     blue = (rgb[..., 2] > rgb[..., 0] + 25) & (rgb[..., 2] > rgb[..., 1] + 10)
-    notsky = Image.fromarray(((~blue) * 255).astype(np.uint8)).filter(ImageFilter.MaxFilter(2 * margin + 1))
+    mx, mn = rgb.max(-1), rgb.min(-1)
+    pale = (mx - mn <= sat) & (mn >= lum)
+    lum_f = rgb.mean(-1)
+    flat = np.sqrt(np.maximum(_boxmean(lum_f * lum_f, 4) - _boxmean(lum_f, 4) ** 2, 0)) < std
+    sky = blue | (pale & flat)
+    notsky = Image.fromarray(((~sky) * 255).astype(np.uint8)).filter(ImageFilter.MaxFilter(2 * margin + 1))
     return np.asarray(notsky) == 0
 
 

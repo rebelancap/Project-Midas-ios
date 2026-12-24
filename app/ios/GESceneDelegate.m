@@ -1,4 +1,4 @@
-// GESceneDelegate.m — the UIScene lifecycle, and the graft SDL needs.
+// GESceneDelegate.m — the app delegate, the UIScene lifecycle, and the graft.
 //
 // WHY IT EXISTS AT ALL (PD's D-038, inherited whole). Xcode 27 links against
 // the iOS 27 SDK, and iOS refuses to run an app linked on that SDK that has no
@@ -10,16 +10,19 @@
 // too, and "it worked yesterday" stopped being evidence when the toolchain
 // moved. TN3187.
 //
-// WHAT IT IS NOT. It is not a port of the app onto scenes. SDL 2.32.8 has no
-// scene support whatsoever, it owns the UIApplicationDelegate, and it creates
-// its UIWindow the pre-scene way with -initWithFrame:. So this class does
-// exactly two things: it exists and is named by the manifest, so the launch-time
-// check passes; and it grafts SDL's sceneless window onto the scene, which is
-// what puts the game on screen at all (GEShell.m).
+// SDL3 (since 1.1.0). SDL 3.4.18 has a scene delegate of its
+// own, but SDL_RunApp installs it over whatever the plist names, and then nothing
+// below would ever run - no crash, no log line, just no save flush and no ROM
+// import. So main() calls UIApplicationMain itself with GEAppDelegate, this class
+// is the scene's delegate, and it starts the engine when the scene connects
+// (geIosScheduleEngineBoot). What SDL's scene delegate did for SDL is done here
+// (the geometry callback) or by SDL's own UIApplication notification observers.
 //
-// The graft also runs from a timer started in ge_ios_main.m, because the scene
-// connects long before SDL's window exists: SDL builds it inside videoInit(),
-// which is inside the engine, which starts after UIApplication is already up.
+// THE GRAFT. SDL2 built its UIWindow with -initWithFrame: and no scene, and
+// geGraftSDLWindows() was what put the game on screen at all. SDL3 creates the
+// window on the active scene, so the graft should find nothing to do. It stays,
+// here and on GEShell's 100 ms timer, because it is a no-op when nothing is
+// sceneless and a black screen when something is.
 //
 // ROUND 45 (Phase 6 M1): iOS ONLY. On visionOS the whole class is compiled out
 // (the file stays in the target list). GEVisionApp.swift is that target's
@@ -39,9 +42,39 @@
 #import "GEAudio.h"
 #import "GETouchOverlay.h"
 #import "GEOnboarding.h"
+#include <SDL3/SDL_system.h>
 
 // port/include/hostinput.h
 extern void geHostFlushSaves(void);
+
+@implementation GEAppDelegate
+
+- (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)launchOptions
+{
+	(void)application; (void)launchOptions;
+	return YES;
+}
+
+- (UISceneConfiguration *)application:(UIApplication *)application
+	configurationForConnectingSceneSession:(UISceneSession *)session
+	options:(UISceneConnectionOptions *)options
+{
+	(void)application; (void)options;
+	// Only the app's own window role. An external display's session keeps the
+	// configuration UIKit made for it (none), so the phone goes on mirroring
+	// instead of putting an empty GESceneDelegate scene on the TV.
+	if (![session.role isEqualToString:UIWindowSceneSessionRoleApplication]) {
+		return session.configuration;
+	}
+	// The name is Info.plist's, so sessions saved by earlier builds still match.
+	UISceneConfiguration *c = [[UISceneConfiguration alloc] initWithName:@"Default Configuration"
+	                                                         sessionRole:session.role];
+	c.sceneClass = UIWindowScene.class;
+	c.delegateClass = GESceneDelegate.class;
+	return c;
+}
+
+@end
 
 @implementation GESceneDelegate
 
@@ -57,7 +90,23 @@ extern void geHostFlushSaves(void);
 	if (options.URLContexts.count) {
 		[self scene:scene openURLContexts:options.URLContexts];
 	}
+	geIosScheduleEngineBoot();
 }
+
+#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 270000
+/// SDL's own scene delegate does this for SDL; ours is in its place.
+/// Copied from SDL's own handler (patches/sdl3/0001, taken from SDL 3.4.20).
+/// Below iOS 27 SDL follows the status-bar-orientation notification by itself.
+- (void)windowScene:(UIWindowScene *)windowScene
+	didUpdateEffectiveGeometry:(UIWindowSceneGeometry *)previous API_AVAILABLE(ios(26.0))
+{
+	if (@available(iOS 27.0, *)) {
+		if (windowScene.effectiveGeometry.interfaceOrientation != previous.interfaceOrientation) {
+			SDL_OnApplicationDidChangeStatusBarOrientation();
+		}
+	}
+}
+#endif
 
 /// Round 57 (docs/port-ios/77): the ROM as an openable document
 /// (CFBundleDocumentTypes in Info.plist). Onboarding's 500 ms poll picks the

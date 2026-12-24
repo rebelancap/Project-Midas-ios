@@ -69,9 +69,9 @@ u32 decompressdata(u8 *src, u8 *dst, struct huft *huffman_table)
     return produced;
 }
 
-/* decompress.h declares this uintptr_t under PORT: the cursor can point at a
+/* The cursor can point at a
  * stack buffer (texInflateZlib), so it is returned whole, never truncated. */
-uintptr_t rzipGetSomething(void)
+u8 *rzipGetSomething(void)
 {
-    return (uintptr_t) s_rz_nextin;
+    return s_rz_nextin;
 }

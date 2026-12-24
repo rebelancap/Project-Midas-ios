@@ -24,7 +24,11 @@
 #import "GEAudio.h"    // M4: spatial intent
 #import "GETouchOverlay.h"   // M4: hidden while immersive
 #import "GESettings.h"       // M5: the in-window page closes on entry
-#include <SDL.h>       // M4: the synthetic size event after the exit
+// SDL3 is statically linked. SDL_MAIN_HANDLED: there is no main() in this build
+// at all (ge_ios_main.m's is #if !TARGET_OS_VISION), SDL_main.h must not add one.
+#define SDL_MAIN_HANDLED 1
+#include <SDL3/SDL.h>       // M4: the synthetic size event after the exit
+#include <SDL3/SDL_main.h>  // SDL_SetMainReady
 #include <sys/stat.h>
 #include <signal.h>
 #include <math.h>
@@ -33,12 +37,6 @@
 #include <string.h>
 #include <unistd.h>
 
-// SDL2 is statically linked; the declaration is the whole of what is needed.
-// SDL_SetMainReady() tells SDL that main() has already run, which on visionOS
-// is true in spirit and false in fact: there is no main() in this build at all
-// (ge_ios_main.m's is #if !TARGET_OS_VISION).
-extern void SDL_SetMainReady(void);
-
 // port/apple/hostinput.c — frames = g_GlobalTimer.
 extern void geHostState(int *stage, float *fps, unsigned int *ticks, unsigned int *frames);
 // port/apple/hostinput.c — midas.ini rewritten now (portOptSaveHold(0) + portOptSave).
@@ -46,7 +44,7 @@ extern void geHostFlushSaves(void);
 // app/gfx/gfx_angle_egl.mm — SDL's Metal view (the renderer's host).
 extern void *geAngleGetHostView(void);
 extern void geAngleGetDrawableSize(int *w, int *h);
-// port/fast3d/gfx_sdl2.cpp — the engine's SDL window.
+// port/fast3d/gfx_sdl3.cpp — the engine's SDL window.
 extern SDL_Window *gfx_sdl_get_window(void);
 
 /** -viewDidAppear has scheduled the boot (once per process). */
@@ -290,8 +288,8 @@ int geVision3dWindowParked(void) { return geParked || geUnparking; }
 int geVision3dCurtainUp(void)    { return geCurtain; }
 int geVision3dParkCycles(void)   { return geParkCycles; }
 
-/** The synthetic size event: SDL_WINDOWEVENT_SIZE_CHANGED for the engine's
- *  window, at its CURRENT size. The engine's pump (gfx_sdl2.cpp) answers it
+/** The synthetic size event: SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED for the engine's
+ *  window, at its CURRENT size. The engine's pump (gfx_sdl3.cpp) answers it
  *  with geAngleResized - the drawable re-measured from the layer - which is
  *  the insurance for an SDL view whose own layout event did not fire. */
 static void geVisionPushSizeEvent(void)
@@ -300,17 +298,17 @@ static void geVisionPushSizeEvent(void)
 	if (!w) {
 		return;
 	}
-	int ww = 0, wh = 0;
+	int ww = 0, wh = 0, pw = 0, ph = 0;
 	SDL_GetWindowSize(w, &ww, &wh);
+	SDL_GetWindowSizeInPixels(w, &pw, &ph);
 	SDL_Event ev;
 	SDL_zero(ev);
-	ev.type = SDL_WINDOWEVENT;
+	ev.type = SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED;   // its data are pixels
 	ev.window.windowID = SDL_GetWindowID(w);
-	ev.window.event = SDL_WINDOWEVENT_SIZE_CHANGED;
-	ev.window.data1 = ww;
-	ev.window.data2 = wh;
-	const int rc = SDL_PushEvent(&ev);
-	GELog(@"[3d] synthetic SDL size event %dx%d pt (push %d)", ww, wh, rc);
+	ev.window.data1 = pw;
+	ev.window.data2 = ph;
+	const bool ok = SDL_PushEvent(&ev);
+	GELog(@"[3d] synthetic SDL size event %dx%d pt, %dx%d px (push %d)", ww, wh, pw, ph, ok ? 1 : 0);
 }
 
 /**
@@ -592,7 +590,7 @@ void geVision3dReconcileForeground(void)
 // (nothing runs in signal context), which writes midas.ini and exits. The
 // SIGKILL half (a swipe-kill) is covered by the flushes at every transition.
 // Installed BEFORE geSDLMain: SDL_QuitInit only takes SIGTERM over when its
-// disposition is still SIG_DFL (it would turn it into SDL_QUIT -> exit(0) on
+// disposition is still SIG_DFL (it would turn it into SDL_EVENT_QUIT -> exit(0) on
 // ge-sim with no save), so SIG_IGN here keeps the signal ours.
 // ---------------------------------------------------------------------------
 static void geVisionInstallTermFlush(void)
@@ -916,8 +914,11 @@ static void geVision3dLogTick(void)
 	GELog(@"[3d] SwiftUI shell — booting the engine");
 
 	geVisionInstallTermFlush();
+	// As geIosBootEngine (ge_ios_main.m): pump on for the boot, off after it.
 	SDL_SetMainReady();
+	SDL_SetiOSEventPump(true);
 	int rc = geSDLMain(n, assembled);
+	SDL_SetiOSEventPump(false);
 	// EXPECTED on this tree (unlike PD): the sim thread owns the game loop.
 	geVisionBooted = YES;
 	// M5: vp3d.* -> 3D state once at boot (panel, stereo, eye size).

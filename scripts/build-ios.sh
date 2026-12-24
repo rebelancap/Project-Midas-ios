@@ -30,10 +30,11 @@
 # Its own xcframework pair (work/angle-xcframeworks-visionos, D-341) so the iOS
 # target's embed phase and the shared work/angle-xcframeworks are untouched.
 #
-# Inputs, all by symlink (scripts/bootstrap-deps.sh, work/deps-PROVENANCE.md):
+# Inputs (scripts/bootstrap-deps.sh, work/deps-PROVENANCE.md):
 #   work/angle-ios-{simulator,device}  ANGLE Metal framework slices
 #   work/angle-include                 ANGLE's EGL/GLES headers
-#   work/deps-iphone{simulator,os}     static SDL2 2.32.8 + headers
+#   work/deps-sdl3-<sdk>               static SDL3 3.4.18 + headers (real dirs,
+#                                      built by scripts/build-sdl3.sh)
 # zlib comes from the SDK. Nothing is ever searched for on the host: a cross
 # build allowed to look finds Homebrew's macOS dylibs (the donor's trap).
 set -euo pipefail
@@ -54,10 +55,10 @@ esac
 SYS=iOS; MINOS=15.0; SCHEME=ProjectMidas; XCF=work/angle-xcframeworks; XCFAM=ios
 VISION3D=OFF   # round 45: -DGE_VISION_3D=ON for the visionOS slices only
 case "$KIND" in
-  simulator) SYSROOT=iphonesimulator; DEPS=work/deps-iphonesimulator; ANGLE=work/angle-ios-simulator; BUILD=build-ios-sim;    WANTPLAT=7 ;;
-  device)    SYSROOT=iphoneos;        DEPS=work/deps-iphoneos;        ANGLE=work/angle-ios-device;    BUILD=build-ios-device; WANTPLAT=2 ;;
-  xrsimulator) SYSROOT=xrsimulator;   DEPS=work/deps-xrsimulator;     ANGLE=work/angle-visionos-simulator; BUILD=build-visionos-sim;    WANTPLAT=12 ;;
-  visionos)    SYSROOT=xros;          DEPS=work/deps-xros;            ANGLE=work/angle-visionos-device;    BUILD=build-visionos-device; WANTPLAT=11 ;;
+  simulator) SYSROOT=iphonesimulator; DEPS=work/deps-sdl3-iphonesimulator; ANGLE=work/angle-ios-simulator; BUILD=build-ios-sim;    WANTPLAT=7 ;;
+  device)    SYSROOT=iphoneos;        DEPS=work/deps-sdl3-iphoneos;        ANGLE=work/angle-ios-device;    BUILD=build-ios-device; WANTPLAT=2 ;;
+  xrsimulator) SYSROOT=xrsimulator;   DEPS=work/deps-sdl3-xrsimulator;     ANGLE=work/angle-visionos-simulator; BUILD=build-visionos-sim;    WANTPLAT=12 ;;
+  visionos)    SYSROOT=xros;          DEPS=work/deps-sdl3-xros;            ANGLE=work/angle-visionos-device;    BUILD=build-visionos-device; WANTPLAT=11 ;;
 esac
 case "$KIND" in
   xrsimulator|visionos)
@@ -65,15 +66,15 @@ case "$KIND" in
     XCF=work/angle-xcframeworks-visionos; XCFAM=visionos ;;
 esac
 
-test -f "$DEPS/lib/libSDL2.a"        || { echo "FATAL: no $DEPS/lib/libSDL2.a (scripts/bootstrap-deps.sh; see work/deps-PROVENANCE.md)" >&2; exit 1; }
+test -f "$DEPS/lib/libSDL3.a"        || { echo "FATAL: no $DEPS/lib/libSDL3.a (scripts/build-sdl3.sh $SYSROOT; see work/deps-PROVENANCE.md)" >&2; exit 1; }
 test -d "$ANGLE/libEGL.framework"    || { echo "FATAL: no $ANGLE/libEGL.framework (scripts/bootstrap-deps.sh)" >&2; exit 1; }
 test -f work/angle-include/EGL/egl.h || { echo "FATAL: no ANGLE headers at work/angle-include" >&2; exit 1; }
 
 SDK="$(xcrun --sdk "$SYSROOT" --show-sdk-path)"
 # The AppleClang parity flags (-ffp-contract=off -fno-builtin-sinf/cosf) are
-# already in CMakeLists.txt's 64-bit GE_ARCH_FLAGS; only SDL's include dirs
-# ride in here, because the tree mixes <SDL.h> and <SDL2/SDL.h>.
-SDLINC="-I$ROOT/$DEPS/include -I$ROOT/$DEPS/include/SDL2"
+# already in CMakeLists.txt's 64-bit GE_ARCH_FLAGS; only SDL's include root
+# rides in here (everything includes <SDL3/SDL.h>).
+SDLINC="-I$ROOT/$DEPS/include"
 
 cmake -S . -B "$BUILD" -G Ninja \
   -DCMAKE_SYSTEM_NAME="$SYS" \
@@ -88,8 +89,8 @@ cmake -S . -B "$BUILD" -G Ninja \
   -DGE_ANGLE_DIR="$ROOT/$ANGLE" \
   -DGE_ANGLE_INCLUDE_DIR="$ROOT/work/angle-include" \
   -DGE_ANGLE_GLUE="$ROOT/app/gfx/gfx_angle_egl.mm" \
-  -DSDL2_INCLUDE_DIR="$ROOT/$DEPS/include/SDL2" \
-  -DSDL2_LIBRARY="$ROOT/$DEPS/lib/libSDL2.a" \
+  -DSDL3_INCLUDE_DIR="$ROOT/$DEPS/include" \
+  -DSDL3_LIBRARY="$ROOT/$DEPS/lib/libSDL3.a" \
   -DZLIB_LIBRARY="$SDK/usr/lib/libz.tbd" \
   -DZLIB_INCLUDE_DIR="$SDK/usr/include" \
   -DCMAKE_C_FLAGS="$SDLINC" \

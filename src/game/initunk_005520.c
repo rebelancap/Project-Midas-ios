@@ -8,22 +8,25 @@
 #define MODEL_SPARE_SLOTS          30
 #define ANIM_MODEL_SPARE_SLOTS     10
 
-#ifdef PORT
-/* PC port (D57, docs/dev/findings.md): two rwdata record structs contain
- * pointer fields — ModelRwData_HeadPlaceholderRecord (ModelFileHeader* +
- * void*) and ModelRwData_DisplayList_CollisionRecord (Vertex* + Gfx*) — so
- * they grow 8 -> 16 bytes on x86-64. modelCalculateRwDataLen() accumulates
- * sizeof(record)/4 per node, so every HEAD/DLCOLLISION node adds +2 words
- * vs N64, and the largest models (e.g. BODY_Brosnan_Tuxedo: 153 words on PC)
- * no longer fit the N64-sized spare pools below. Grow the spare capacities
- * with headroom over the measured max; modelmgrInstantiate*() additionally
- * falls back to a dynamic slot+pool (D57) if a model still exceeds them. */
-#define MODEL_SPARE_RWDATALEN      0x38
-#define ANIM_MODEL_SPARE_RWDATALEN 0xA8
-#else
-#define MODEL_SPARE_RWDATALEN      0x14
-#define ANIM_MODEL_SPARE_RWDATALEN 0x8c
-#endif
+/* PORT: retail sized a spare slot's rwdata for the biggest model retail can
+ * build - 0x8c records is Bond's body plus a head (the DEBUG builds'
+ * "increase OISAVESIZE" warning fires at the same 140). A mod is not bound by
+ * that: Goldfinger's gunbarrel Bond is two whole character models bolted
+ * together (CsoloZ 79 nodes + CgalorepilotZ 82 as the "head") = 198 records,
+ * no slot fits it, and modelmgrInstantiateModelWithAnim returns NULL into
+ * callers that never check. The extra room costs ~33 KB of the stage bank on
+ * a 64 MB arena, so take it.
+ * rwdata is counted in words of sizeof(record), and the DLCOLLISION and
+ * HEAD records hold pointers, so a model needs up to twice the words on x64
+ * (Bond in the gun barrel is 99 on N64, 153 on x64): scale by pointer size. */
+#define MODEL_SPARE_RWDATALEN      (0x80 * (sizeof(void *) / 4))
+#define ANIM_MODEL_SPARE_RWDATALEN (0x200 * (sizeof(void *) / 4))
+
+/* PORT: the spare (run-time) model slots this stage. Every model made after
+ * the setup is placed - a gun handed to a guard, a dropped gun, a spawned
+ * prop - takes one of these: setup slots carry no rwdata of their own, so
+ * modelmgrInstantiateModel never reuses them outside the level reset. Rare's 30. */
+#define PORT_MODEL_SPARE_SLOTS MODEL_SPARE_SLOTS
 
 
 void modelmgrResetSlotCounts(void)
@@ -47,7 +50,7 @@ void modelmgrAllocateModelSlots(s32 numobjs)
 {
     s32 i;
 
-    g_MaxModelSlots = numobjs + MODEL_SPARE_SLOTS;
+    g_MaxModelSlots = numobjs + PORT_MODEL_SPARE_SLOTS;
     
     g_ModelSlots = mempAllocBytesInBank(g_MaxModelSlots * sizeof(struct ModelSlot), MEMPOOL_STAGE);
 

@@ -27,7 +27,8 @@
 
 #define G_PORTCACHE_EXT 0x4a /* port/fast3d/gbiex_compat.h */
 
-enum { ROC_OP_FORGET_VTX = 1, ROC_OP_FORGET_ROOM = 2, ROC_OP_STAGE = 3, ROC_OP_MODE = 4 }; /* gfx_pc.cpp */
+enum { ROC_OP_FORGET_VTX = 1, ROC_OP_FORGET_ROOM = 2, ROC_OP_STAGE = 3, ROC_OP_MODE = 4,
+       ROC_OP_FORGET_DL = 6 }; /* gfx_texture.inl */
 extern void gfx_roc_queue_op(int op, int arg, const void *ptr);
 
 /* the sim thread's mirror of [display] room_cache: gates the emitters so a
@@ -81,6 +82,16 @@ void portPartCacheVerticesFreed(const void *vtx)
     if (g_PortRoomCacheMode == 2 && vtx != NULL)
     {
         gfx_roc_queue_op(ROC_OP_FORGET_VTX, 0, vtx);
+    }
+}
+
+/* romfile_widen.c: the converted list at dl is handed out again (another model's, or the same list for
+ * a file loaded again): the parts are keyed by that address and do not compare the list, so void them */
+void portPartCacheListReused(const void *dl)
+{
+    if (g_PortRoomCacheMode == 2 && dl != NULL)
+    {
+        gfx_roc_queue_op(ROC_OP_FORGET_DL, 0, dl);
     }
 }
 

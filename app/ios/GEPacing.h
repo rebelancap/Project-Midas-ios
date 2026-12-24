@@ -85,9 +85,11 @@ int  geIosSimThreadWanted(void);
 int  geIosSimThreadStart(void (*entry)(void *));
 int  geIosSimYieldBegin(void);
 void geIosSimYieldEnd(int token);
-// UIKit-bound SDL calls the engine makes from ge-sim (video.c, input_pc.c,
-// GE_IOS macros): hopped to the main queue (async), or, for the message box
-// (SDL dispatch_syncs it to main itself), made with the engine lock released.
+// UIKit-bound SDL calls the engine makes from ge-sim (video_text.c, input_kbm.c,
+// GE_IOS macros): hopped to the main queue, async, or, for the message box, sync
+// with the engine lock released (SDL3 would wait for a main-thread event pump
+// that never comes). They act on gfx_sdl_get_window(). The two ints are SDL3's
+// bools: non-zero = success.
 void geIosSdlStartTextInput(void);
 void geIosSdlStopTextInput(void);
 int  geIosSdlSetRelativeMouseMode(int on);

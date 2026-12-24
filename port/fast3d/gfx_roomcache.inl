@@ -1,6 +1,6 @@
 /* ---- GE port: static room geometry cache ("roc") --------------------------
  *
- * Included by gfx_pc.cpp (it lives on gfx_pc's statics: rsp, rdp, buf_vbo,
+ * Included by gfx_pc.cpp, after gfx_geometry.inl (it lives on gfx_pc's statics: rsp, rdp, buf_vbo,
  * rendering_state, gfx_rapi, DXluState, the texture cache). Enabled by
  * gfx_room_cache ([display] room_cache; default OFF everywhere since the 2026-09-11 A/B).
  *
@@ -159,7 +159,7 @@ static RocRoom* roc_part_find(const Gfx* dl, const void* vtx) {
     auto it = roc_part_by_key.find(roc_part_key(dl, vtx));
     return it == roc_part_by_key.end() ? nullptr : &roc_parts[it->second];
 }
-/* roc_capturing / roc_capture_bad / roc_model_pos are defined at the top of gfx_pc.cpp */
+/* roc_capturing / roc_capture_bad / roc_model_pos are defined in gfx_pc_internal.h */
 static uint32_t roc_total_floats = 0;
 static uint32_t roc_stat_replayed, roc_stat_captured, roc_stat_tris, roc_stat_fallback, roc_stat_culled;
 static int roc_log_budget = 120; /* first captures / fallbacks / part captures are logged */
@@ -272,13 +272,10 @@ static RocRoom* roc_part_find_key(uint64_t key) {
 
 /* the per-instance vertex copy at vtx is being freed / replaced (propobj.c,
  * vtxstore.c): every part keyed on it is void */
-extern "C" void portPartCacheForgetVertices(const void* vtx) {
-    if (vtx == NULL) {
-        return;
-    }
+static void roc_part_forget(const void* dl, const void* vtx) {
     for (int i = 0; i < ROC_MAX_PARTS; i++) {
         RocRoom& r = roc_parts[i];
-        if (r.state != 0 && r.vtx == vtx) {
+        if (r.state != 0 && ((vtx != NULL && r.vtx == vtx) || (dl != NULL && r.dl == (const Gfx*)dl))) {
             if (roc_capturing == &r) roc_capture_bad = true;
             if (roc_walk == &r) roc_walk = nullptr;
             roc_part_by_key.erase(r.key);
@@ -288,6 +285,16 @@ extern "C" void portPartCacheForgetVertices(const void* vtx) {
             r.state = 0;
         }
     }
+}
+
+extern "C" void portPartCacheForgetVertices(const void* vtx) {
+    roc_part_forget(NULL, vtx);
+}
+
+/* 1.1.0: converted model lists live in blocks that are handed out again (romfile_widen.c), so a list
+ * address can name another model's list within one stage */
+extern "C" void portPartCacheForgetList(const void* dl) {
+    roc_part_forget(dl, NULL);
 }
 
 static RocRoom* roc_find(const Gfx* dl) {
@@ -380,7 +387,7 @@ static void roc_capture_passthrough(const Gfx* cmd) {
     }
 }
 
-static void roc_apply_state(const RocDraw& d); /* defined below, next to the CPU replay */
+static void roc_apply_state(const RocDraw& d, bool cutout = false); /* defined below, next to the CPU replay */
 
 /* Mode 2: hand the captured draws to the backend as one object-space vertex
  * buffer + a descriptor per draw, then drop the CPU copies. false = keep the
@@ -447,6 +454,41 @@ static const float (*roc_xlu_slot_mp(const RocRoom& r, int slot))[4] {
     return rsp.MP_matrix;
 }
 
+/* the sorter's record of a retained draw at this replay: its matrices, fog,
+ * lights and colours (what retained_draw / retained_draw_indexed are given) */
+static int32_t roc_xlu_make_unit(RocRoom& r, const RocDraw& d, const float mvp[16], const float fx[4],
+                                 const float fogp[4], const float fogsel[4], const float fog_rgb[3], uint32_t cull_mode,
+                                 const float* lights, const float prim_env[12], const float decal[4]) {
+    const int32_t unit = (int32_t)dxlu_num_ret_units++;
+    struct DXluRetUnit& u = dxlu_ret_units[unit];
+    u.desc = d.gpu_desc;
+    memcpy(u.mvp, mvp, sizeof(u.mvp));
+    memcpy(u.fx, fx, sizeof(u.fx));
+    memcpy(u.fogp, fogp, sizeof(u.fogp));
+    memcpy(u.fogsel, fogsel, sizeof(u.fogsel));
+    memcpy(u.fog_rgb, fog_rgb, sizeof(u.fog_rgb));
+    memcpy(u.decal, decal, sizeof(u.decal));
+    u.has_lights = lights != NULL;
+    if (lights != NULL) memcpy(u.lights, lights, sizeof(u.lights));
+    memcpy(u.prim_env, prim_env, sizeof(u.prim_env));
+    u.cull_mode = cull_mode;
+    u.pb = gfx_dxlu_proj_b();
+#if defined(GE_VISION_3D)
+    ge_stereo_near_uniform(u.stereo);
+#endif
+    u.nmats = 0;
+    if (roc_walk == &r) {
+        for (int g = 1; g < ROC_WALK_GENS; g++) {
+            if ((d.gen_mask & (1u << g)) && roc_walk_gen_valid[g]) {
+                u.mat_slot[u.nmats] = (uint8_t)g;
+                memcpy(u.mats[u.nmats], &roc_walk_mp[g][0][0], sizeof(u.mats[0]));
+                u.nmats++;
+            }
+        }
+    }
+    return unit;
+}
+
 /* fiftieth build: a retained draw's XLU triangles go to the deferred sorter
  * as retained-buffer triangles - keys and corners from the object-space
  * positions (kept in r.model) through the slot's MP, exactly the numbers
@@ -469,6 +511,11 @@ static bool roc_xlu_enqueue(RocRoom& r, const RocDraw& d, const float mvp[16], c
     struct DXluState s = d.state;
     s.viewport = rdp.viewport;
     s.scissor = rdp.scissor;
+    if (s.core_ok > 2) {
+        /* a cut-out as long as the prim (+1) / env (+2) alpha it reads is 255 this frame */
+        const int need = s.core_ok - 2;
+        s.core_ok = (((need & 1) && prim_env[3] != 1.0f) || ((need & 2) && prim_env[7] != 1.0f)) ? 1 : 2;
+    }
     for (int t = 0; t < 2; t++) {
         if (s.tex_used[t] && d.tex_node[t] != nullptr) {
             s.tex_id[t] = d.tex_node[t]->second.texture_id;
@@ -481,32 +528,8 @@ static bool roc_xlu_enqueue(RocRoom& r, const RocDraw& d, const float mvp[16], c
         si = dxlu_num_states++;
         dxlu_states[si] = s;
     }
-    const int32_t unit = (int32_t)dxlu_num_ret_units++;
-    struct DXluRetUnit& u = dxlu_ret_units[unit];
-    u.desc = d.gpu_desc;
-    memcpy(u.mvp, mvp, sizeof(u.mvp));
-    memcpy(u.fx, fx, sizeof(u.fx));
-    memcpy(u.fogp, fogp, sizeof(u.fogp));
-    memcpy(u.fogsel, fogsel, sizeof(u.fogsel));
-    memcpy(u.fog_rgb, fog_rgb, sizeof(u.fog_rgb));
-    memcpy(u.decal, decal, sizeof(u.decal));
-    u.has_lights = lights != NULL;
-    if (lights != NULL) memcpy(u.lights, lights, sizeof(u.lights));
-    memcpy(u.prim_env, prim_env, sizeof(u.prim_env));
-    u.cull_mode = cull_mode;
-#if defined(GE_VISION_3D)
-    ge_stereo_near_uniform(u.stereo);
-#endif
-    u.nmats = 0;
-    if (roc_walk == &r) {
-        for (int g = 1; g < ROC_WALK_GENS; g++) {
-            if ((d.gen_mask & (1u << g)) && roc_walk_gen_valid[g]) {
-                u.mat_slot[u.nmats] = (uint8_t)g;
-                memcpy(u.mats[u.nmats], &roc_walk_mp[g][0][0], sizeof(u.mats[0]));
-                u.nmats++;
-            }
-        }
-    }
+    const int32_t unit = roc_xlu_make_unit(r, d, mvp, fx, fogp, fogsel, fog_rgb, cull_mode, lights, prim_env, decal);
+    if (s.core_ok) dxlu_core_tris += d.num_tris;
     const float* mp = r.model.data() + d.first_model;
     const uint32_t first_tri = dxlu_num_tris;
     for (uint32_t k = 0; k < d.num_tris; k++) {
@@ -546,12 +569,14 @@ static bool roc_xlu_enqueue(RocRoom& r, const RocDraw& d, const float mvp[16], c
         dt->mind = w[0] < w[1] ? w[0] : w[1];
         if (w[2] < dt->mind) dt->mind = w[2];
         dt->eye_ok = eye_ok ? 1 : 0;
+        dt->nocore = dxlu_nosplit != 0 ? DXLU_NOCORE_GLUED : 0;
         dt->grp = 0;
         dt->gmode = 0;
         dt->scope = dxlu_scope_cur;
         dt->state = si;
         dt->offset = 0;
         dt->nfloats = 0;
+        dt->pb = 0.0f;
         dt->ret = unit;
         dt->ret_first = d.gpu_first + k * 3u;
         dxlu_num_tris++;
@@ -617,6 +642,37 @@ static bool roc_xlu_enqueue(RocRoom& r, const RocDraw& d, const float mvp[16], c
 #if defined(GE_VISION_3D)
 static uint32_t roc_stat_xlu_stereo_diff;
 extern "C" uint32_t gfx_roc_xluret_frame = 0; /* retained XLU triangles captured in the last frame */
+/* Round 53 (doc 73): the sorted XLU pass runs after the whole opaque walk,
+ * so the shader's per-vertex stereo terms (gl_stereo_near: the world law,
+ * or the round-52 backdrop's infinity) are whatever the walk left - not
+ * this run's. Dam's railings and spillway grating (retained XLU) were
+ * drawn with the last draw's terms. Replay with the captured ones.
+ * GE_VP3D_XLUNEAR=0 restores the old behaviour (A/B). 1.1.0: a scope, for
+ * the indexed replay and upstream 1.1.0's whole-draw rims alike. */
+struct RocXluStereoScope {
+    float keep[4];
+    bool on;
+    explicit RocXluStereoScope(const struct DXluRetUnit& u) {
+        static int xlunear = -1;
+        if (xlunear < 0) {
+            const char* e = getenv("GE_VP3D_XLUNEAR");
+            xlunear = (e != NULL && e[0] == '0') ? 0 : 1;
+        }
+        on = xlunear != 0;
+        ge_stereo_near_uniform(keep);
+        if (memcmp(keep, u.stereo, sizeof(keep)) != 0) {
+            roc_stat_xlu_stereo_diff++; /* GE_ROCSTATS: replays whose terms differed from the capture's */
+        }
+        if (on) {
+            gfx_opengl_set_stereo_near(u.stereo);
+        }
+    }
+    ~RocXluStereoScope() {
+        if (on) {
+            gfx_opengl_set_stereo_near(keep);
+        }
+    }
+};
 #endif
 static void roc_xlu_replay_unit(int32_t unit, const uint16_t* idx, uint32_t n) {
     if (unit < 0 || (uint32_t)unit >= dxlu_num_ret_units || gfx_rapi->retained_draw_indexed == NULL) {
@@ -630,40 +686,81 @@ static void roc_xlu_replay_unit(int32_t unit, const uint16_t* idx, uint32_t n) {
         }
     }
 #if defined(GE_VISION_3D)
-    /* Round 53 (doc 73): the sorted XLU pass runs after the whole opaque walk,
-     * so the shader's per-vertex stereo terms (gl_stereo_near: the world law,
-     * or the round-52 backdrop's infinity) are whatever the walk left - not
-     * this run's. Dam's railings and spillway grating (retained XLU) were
-     * drawn with the last draw's terms. Replay with the captured ones.
-     * GE_VP3D_XLUNEAR=0 restores the old behaviour (A/B). */
-    static int xlunear = -1;
-    if (xlunear < 0) {
-        const char* e = getenv("GE_VP3D_XLUNEAR");
-        xlunear = (e != NULL && e[0] == '0') ? 0 : 1;
-    }
-    float keep[4];
-    ge_stereo_near_uniform(keep);
-    if (memcmp(keep, u.stereo, sizeof(keep)) != 0) {
-        roc_stat_xlu_stereo_diff++; /* GE_ROCSTATS: replays whose terms differed from the capture's */
-    }
-    if (xlunear) {
-        gfx_opengl_set_stereo_near(u.stereo);
-    }
+    const RocXluStereoScope stereo_scope(u);
 #endif
     gfx_rapi->retained_draw_indexed(u.desc, idx, n, u.mvp, u.fx, u.fogp, u.fogsel, u.fog_rgb, u.cull_mode,
-                                    u.has_lights ? u.lights : NULL, u.prim_env, u.decal);
-#if defined(GE_VISION_3D)
-    if (xlunear) {
-        gfx_opengl_set_stereo_near(keep);
-    }
-#endif
+                                    u.has_lights ? u.lights : NULL, u.prim_env,
+                                    roc_xlu_decal_override != NULL ? roc_xlu_decal_override : u.decal);
     roc_stat_tris += n / 3u;
     roc_stat_draw_origin[8]++; /* an XLU replay draw, like the float path's flushes */
 }
 
+/* a retained unit's draw, whole (the rim of a directly drawn cut-out) */
+static void roc_xlu_replay_whole(int32_t unit) {
+    if (unit < 0 || (uint32_t)unit >= dxlu_num_ret_units) {
+        return;
+    }
+    gfx_flush();
+    const struct DXluRetUnit& u = dxlu_ret_units[unit];
+    if (gfx_rapi->retained_matrices != NULL) {
+        for (int m = 0; m < u.nmats; m++) {
+            gfx_rapi->retained_matrices(u.mat_slot[m], 1, u.mats[m]);
+        }
+    }
+#if defined(GE_VISION_3D)
+    const RocXluStereoScope stereo_scope(u); /* the rim is drawn in the sorted pass too */
+#endif
+    gfx_rapi->retained_draw(u.desc, u.mvp, u.fx, u.fogp, u.fogsel, u.fog_rgb, u.cull_mode,
+                            u.has_lights ? u.lights : NULL, u.prim_env, u.decal);
+    roc_stat_draw_origin[8]++;
+}
+
+/* DIRECT CUT-OUT (gfx_dxlu_core_direct): the list's prebuilt draw, whole, as
+ * alpha-tested, depth-written geometry - no enqueue, no per-triangle work.
+ * With the fast skirt its rim is one record for the pass (dxlu_rims); if the
+ * pass has no room for it this frame the rim goes without. */
+static void roc_draw_cutout(RocRoom& r, const RocDraw& d, int direct, const float mvp[16], const float fx[4],
+                            const float fogp[4], const float fogsel[4], const float fog_rgb[3], const float* lights,
+                            const float prim_env[12], const float decal[4]) {
+    roc_apply_state(d, true);
+    gfx_rapi->set_xlu_pass(2, gfx_dxlu_core_tcut());
+    gfx_rapi->retained_draw(d.gpu_desc, mvp, fx, fogp, fogsel, fog_rgb, d.cull_mode, lights, prim_env, decal);
+    gfx_rapi->set_xlu_pass(0, 0.0f);
+    roc_stat_tris += d.num_tris;
+    dxlu_stat_direct_tris += d.num_tris;
+    dxlu_stat_direct_draws++;
+    if (direct != 3 || dxlu_num_rims >= DXLU_MAX_RET_UNITS || dxlu_num_ret_units >= DXLU_MAX_RET_UNITS
+        || dxlu_num_states >= DXLU_MAX_STATES) {
+        return;
+    }
+    struct DXluState s = d.state;
+    s.viewport = rdp.viewport;
+    s.scissor = rdp.scissor;
+    s.core_ok = 2;
+    for (int t = 0; t < 2; t++) {
+        if (s.tex_used[t] && d.tex_node[t] != nullptr) {
+            s.tex_id[t] = d.tex_node[t]->second.texture_id;
+        }
+    }
+    uint32_t si;
+    if (dxlu_num_states > 0 && memcmp(&dxlu_states[dxlu_num_states - 1], &s, sizeof(s)) == 0) {
+        si = dxlu_num_states - 1;
+    } else {
+        si = dxlu_num_states++;
+        dxlu_states[si] = s;
+    }
+    dxlu_rims[dxlu_num_rims].unit = roc_xlu_make_unit(r, d, mvp, fx, fogp, fogsel, fog_rgb, d.cull_mode, lights,
+                                                     prim_env, decal);
+    dxlu_rims[dxlu_num_rims].state = si;
+    dxlu_num_rims++;
+}
+
 static void roc_issue_gpu_draw(RocRoom& r, const RocDraw& d) {
     (void)r;
-    if (!d.xlu) {
+    /* a cut-out candidate (core_ok 2, or 3..5 while the prim / env alpha it
+     * reads stays 255): decided below, once this frame's colours are known */
+    const int direct = (d.state.core_ok >= 2 && d.gpu_desc >= 0 && gfx_dxlu_direct_now()) ? gfx_dxlu_core_direct() : 0;
+    if (!d.xlu && direct == 0) {
         roc_apply_state(d);
     }
     if (roc_walk == &r && gfx_rapi->retained_matrices != NULL) {
@@ -715,12 +812,7 @@ static void roc_issue_gpu_draw(RocRoom& r, const RocDraw& d) {
         const int n = rsp.current_num_lights - 1 < 2 ? rsp.current_num_lights - 1 : 2;
         for (int i = 0; i < n; i++) {
             float coeff[3];
-            { /* calculate_normal_dir against the modelview of the draw's vertices */
-                const Light_t* light = &rsp.current_lights[i];
-                const float light_dir[3] = { light->dir[0] / 127.f, light->dir[1] / 127.f, light->dir[2] / 127.f };
-                gfx_transposed_matrix_mul(coeff, light_dir, MV);
-                gfx_normalize_vector(coeff);
-            }
+            calculate_normal_dir(rsp.current_lights[i].dir, MV, coeff); /* against the modelview of the draw's vertices */
             lights[4 + i * 8 + 0] = coeff[0]; lights[4 + i * 8 + 1] = coeff[1]; lights[4 + i * 8 + 2] = coeff[2];
             lights[8 + i * 8 + 0] = rsp.current_lights[i].col[0] / 255.0f;
             lights[8 + i * 8 + 1] = rsp.current_lights[i].col[1] / 255.0f;
@@ -735,6 +827,16 @@ static void roc_issue_gpu_draw(RocRoom& r, const RocDraw& d) {
     };
     const float decal[4] = { d.dec_pull ? d.dec_pull_b * d.dec_pull_k : 0.0f, d.dec_pull ? d.dec_pull_k : 0.0f,
                              d.dec_pull ? 4.0f * d.dec_pull_k : 0.0f, 0.0f };
+    if (direct != 0) {
+        const int need = d.state.core_ok - 2;
+        if (!(((need & 1) && prim_env[3] != 1.0f) || ((need & 2) && prim_env[7] != 1.0f))) {
+            roc_draw_cutout(r, d, direct, mvp, fx, fogp, fogsel, fog_rgb, lp, prim_env, decal);
+            return;
+        }
+        if (!d.xlu) {
+            roc_apply_state(d); /* faded this frame: the draw as authored */
+        }
+    }
     if (d.xlu) {
         if (roc_xlu_enqueue(r, d, mvp, fx, fogp, fogsel, fog_rgb, d.cull_mode, lp, prim_env, decal)) {
             return;
@@ -915,7 +1017,7 @@ static bool roc_replay_gpu(RocRoom& r) {
 
     for (size_t di = 0; di < r.draws.size(); di++) {
         const RocDraw& d = r.draws[di];
-        if (d.lit || d.xlu) { /* lit: the shared issue path handles lights; XLU: it enqueues to the sorter */
+        if (d.lit || d.xlu || d.state.core_ok >= 2) { /* lit: the shared issue path handles lights; XLU: it enqueues to the sorter; a cut-out: it may draw directly */
             roc_issue_gpu_draw(r, d);
             continue;
         }
@@ -1073,6 +1175,7 @@ static void roc_record_tri(struct ShaderProgram* prg, const ColorCombiner* comb,
     s.depth_source_prim = depth_source_prim;
     s.zmode = zmode;
     s.depth_mode_enc = depth_mode;
+    s.core_ok = (uint8_t)ge_tri_core_cls; /* 3..5: a cut-out while prim / env alpha stay 255 (roc_xlu_enqueue, roc_issue_gpu_draw) */
     /* viewport/scissor are entry state: the replay uses the frame's own */
     for (int t = 0; t < 2; t++) {
         if (used_textures[t] && rendering_state.textures[t] != NULL) {
@@ -1180,8 +1283,16 @@ static void roc_record_tri(struct ShaderProgram* prg, const ColorCombiner* comb,
 
 /* gfx_dxlu_apply_state, but viewport / scissor come from the frame (entry
  * state set per room by bg.c) */
-static void roc_apply_state(const RocDraw& d) {
+static void roc_apply_state(const RocDraw& d, bool cutout) {
     const struct DXluState* s = &d.state;
+    /* cutout: the draw as alpha-tested, depth-written geometry (roc_draw_cutout) */
+    const bool want_alpha = cutout ? false : s->use_alpha;
+    const bool want_modulate = cutout ? false : s->use_modulate;
+    const bool want_update = cutout ? true : s->depth_update;
+    const uint8_t want_depth = cutout ? (uint8_t)(s->depth_mode_enc | 2) : s->depth_mode_enc;
+    if (ge_direct_on) {
+        gfx_flush(); /* a float batch under the direct regime draws, and ends it, first */
+    }
     /* Twenty-fifth build: apply only what differs from rendering_state, and
      * flush only if something does - consecutive cached draws with the same
      * state (a re-bind of the same texture split them at capture) merge
@@ -1194,8 +1305,8 @@ static void roc_apply_state(const RocDraw& d) {
     bool tex_diff[2] = { false, false };
     bool samp_diff[2] = { false, false };
     bool diff = s->prg != rendering_state.shader_program
-        || s->use_alpha != rendering_state.alpha_blend || s->use_modulate != rendering_state.modulate
-        || s->depth_mode_enc != rendering_state.depth_mode || viewport_diff || scissor_diff;
+        || want_alpha != rendering_state.alpha_blend || want_modulate != rendering_state.modulate
+        || want_depth != rendering_state.depth_mode || viewport_diff || scissor_diff;
     for (int i = 0; i < 2; i++) {
         if (s->tex_used[i]) {
             TextureCacheNode* n = d.tex_node[i];
@@ -1215,14 +1326,14 @@ static void roc_apply_state(const RocDraw& d) {
         gfx_rapi->load_shader(s->prg);
         rendering_state.shader_program = s->prg;
     }
-    if (s->use_alpha != rendering_state.alpha_blend || s->use_modulate != rendering_state.modulate) {
-        gfx_rapi->set_use_alpha(s->use_alpha, s->use_modulate);
-        rendering_state.alpha_blend = s->use_alpha;
-        rendering_state.modulate = s->use_modulate;
+    if (want_alpha != rendering_state.alpha_blend || want_modulate != rendering_state.modulate) {
+        gfx_rapi->set_use_alpha(want_alpha, want_modulate);
+        rendering_state.alpha_blend = want_alpha;
+        rendering_state.modulate = want_modulate;
     }
-    if (s->depth_mode_enc != rendering_state.depth_mode) {
-        gfx_rapi->set_depth_mode(s->depth_test, s->depth_update, s->depth_compare, s->depth_source_prim, s->zmode);
-        rendering_state.depth_mode = s->depth_mode_enc;
+    if (want_depth != rendering_state.depth_mode) {
+        gfx_rapi->set_depth_mode(s->depth_test, want_update, s->depth_compare, s->depth_source_prim, s->zmode);
+        rendering_state.depth_mode = want_depth;
     }
     if (viewport_diff) {
         gfx_rapi->set_viewport(rdp.viewport.x, rdp.viewport.y, rdp.viewport.width, rdp.viewport.height);
@@ -1242,9 +1353,12 @@ static void roc_apply_state(const RocDraw& d) {
             rendering_state.textures[i] = n;
         }
         if (samp_diff[i]) {
-            ge_mip_active = s->tex_mip[i] ? 1 : 0;
-            gfx_rapi->set_sampler_parameters(i, s->tex_linear[i], s->tex_cms[i], s->tex_cmt[i]);
-            ge_mip_active = 0;
+            gfx_rapi->set_sampler_parameters(i, s->tex_linear[i], s->tex_cms[i], s->tex_cmt[i], s->tex_mip[i]);
+#if defined(PLATFORM_64BIT)
+            if (gfx_tcv_resident(n->second)) {
+                ge_resident_epoch++; /* 1.1.0: the texture's state is shared by every entry on the picture */
+            }
+#endif
             n->second.linear_filter = s->tex_linear[i];
             n->second.mip_filter = s->tex_mip[i];
             n->second.cms = (uint8_t)s->tex_cms[i];
@@ -1401,9 +1515,7 @@ static bool roc_replay(RocRoom& r) {
                 buf_vbo_len += stride;
             }
             roc_stat_tris++;
-            if (++buf_vbo_num_tris == MAX_BUFFERED) {
-                gfx_flush();
-            }
+            gfx_buf_tri_done();
         }
     }
     /* the interpreter resumes under whatever state the last cached draw
@@ -1493,7 +1605,6 @@ static void roc_trace(const char* fmt, ...) {
     va_end(ap);
     fprintf(stderr, "ge: %s\n", buf);
 }
-extern "C" void gfx_opengl_retained_stats(unsigned* draws, unsigned* tris, unsigned* buffers, unsigned* descs); /* gfx_opengl.cpp */
 #endif
 static void roc_frame_stats(unsigned frame) {
     roc_frame_worst(frame);
@@ -1558,7 +1669,7 @@ static void roc_frame_stats(unsigned frame) {
 #ifndef GE_XBOX
     if (frame % 300u == 0u) {
         unsigned d, t, b, n;
-        gfx_opengl_retained_stats(&d, &t, &b, &n);
+        gfx_rapi->retained_stats(&d, &t, &b, &n);
         if (d != 0 || b != 0) {
             roc_trace("roc: gl retained draws %u tris %u (per 300 frames) | buffers %u descs %u", d, t, b, n);
         }
@@ -1567,12 +1678,46 @@ static void roc_frame_stats(unsigned frame) {
             static unsigned long long run_us0; static uint32_t draws0;
             const unsigned long long run_us = g_PortGfxRunUs - run_us0;
             const uint32_t draws = g_PortGfxDraws - draws0;
-            roc_trace("roc: per frame: gfx_run %u us | xlu tris %u sort %u us replay %u us draws %u | gl draws %u (300-frame means)",
-                      (unsigned)(run_us / 300u), dxlu_stat_frame_tris / 300u, (unsigned)(dxlu_stat_sort_us / 300u),
+            roc_trace("roc: per frame: gfx_run %u us | xlu tris %u (core %u in %u runs, %u us; direct %u in %u draws) sort %u us replay %u us draws %u | gl draws %u (300-frame means)",
+                      (unsigned)(run_us / 300u), dxlu_stat_frame_tris / 300u, dxlu_stat_core_tris / 300u,
+                      dxlu_stat_core_runs / 300u, (unsigned)(dxlu_stat_core_us / 300u),
+                      dxlu_stat_direct_tris / 300u, dxlu_stat_direct_draws / 300u,
+                      (unsigned)(dxlu_stat_sort_us / 300u),
                       (unsigned)(dxlu_stat_replay_us / 300u), dxlu_stat_frame_draws / 300u, draws / 300u);
+            dxlu_stat_core_tris = dxlu_stat_core_runs = 0; dxlu_stat_core_us = 0;
+            dxlu_stat_direct_tris = dxlu_stat_direct_draws = 0;
             run_us0 = g_PortGfxRunUs; draws0 = g_PortGfxDraws;
             dxlu_stat_sort_us = dxlu_stat_replay_us = 0; dxlu_stat_frame_tris = dxlu_stat_frame_draws = 0;
         }
     }
 #endif
 }
+
+#if defined(PLATFORM_64BIT)
+/* Round 40 (gfx_texpack_pump): the entry (key, serial) changed its texture
+ * name from old_id to new_id. Retained lists hold the entry by key + serial
+ * (the pin) and bind the name in their draw state; a name that no longer
+ * matches would send the list back to the interpreter to recapture. The
+ * GL backend's retained buffers do not hold texture names (retained_build
+ * ignores tex_id), so changing the state's name is the whole update. */
+static void roc_retarget_texture(const TextureCacheKey& key, uint32_t serial, uint32_t old_id, uint32_t new_id) {
+    RocRoom* tables[2] = { roc_rooms, roc_parts };
+    const int sizes[2] = { ROC_MAX_ROOMS, ROC_MAX_PARTS };
+    for (int tb = 0; tb < 2; tb++) {
+        for (int ri = 0; ri < sizes[tb]; ri++) {
+            RocRoom& r = tables[tb][ri];
+            if (r.draws.empty()) {
+                continue;
+            }
+            for (RocDraw& d : r.draws) {
+                for (int t = 0; t < 2; t++) {
+                    if (d.tex_key_valid[t] && d.tex_serial[t] == serial && d.state.tex_id[t] == old_id
+                        && d.tex_key[t] == key) {
+                        d.state.tex_id[t] = new_id;
+                    }
+                }
+            }
+        }
+    }
+}
+#endif

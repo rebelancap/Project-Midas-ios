@@ -18,8 +18,7 @@
 #include <mach/thread_policy.h>
 #include <os/workgroup.h>
 #import <AudioToolbox/AudioWorkInterval.h>
-#define SDL_MAIN_HANDLED 1
-#include <SDL.h>
+#include <SDL3/SDL.h>
 
 // app/gfx/gfx_angle_egl.mm
 extern int geAngleSetSwapInterval(int interval);
@@ -283,7 +282,7 @@ static float s_rangeMin = 0.0f, s_rangeMax = 0.0f, s_rangePref = 0.0f;
 //              display-list build, fast3d execute. This is the number to read
 //              when asking "is the phone CPU-bound?".
 //   swap_ms  = the time inside eglSwapBuffers alone, timed in
-//              engine/port/fast3d/gfx_sdl2.cpp. eglSwapInterval is 0 here
+//              port/fast3d/gfx_sdl3.cpp. eglSwapInterval is 0 here
 //              (the display link is the clock), so this call only blocks when
 //              the Metal queue is full -- i.e. it is the GPU back-pressure
 //              term, and it is a SUBSET of build_ms.
@@ -536,7 +535,7 @@ void geIosPacingRenderThreadExit(void)
 	s_wgState = atomic_load_explicit(&s_simWgState, memory_order_relaxed);
 }
 
-// engine/port/fast3d/gfx_sdl2.cpp, around the iOS present. Render thread only.
+// port/fast3d/gfx_sdl3.cpp, around the iOS present. Render thread only.
 // Midas round 18: port/fast3d/gfx_pc.cpp gfx_start_frame, on whichever thread
 // renders. videoStartFrame() (geIosPacingNoteFrameStart) only runs when the
 // sim thread renders itself; under Midas's render thread (auto-on whenever
@@ -1714,7 +1713,7 @@ void geIosPacingSetForeground(int on)
 #pragma mark - round 26: the sim thread (docs/port-ios/35-round26-simthread.md)
 
 // Rounds 9-25 ran Midas's whole game loop on the MAIN thread: geEngineMain ->
-// mainproc -> bossMainloop never returns, under SDL's postFinishLaunch, and the
+// mainproc -> bossMainloop never returned, under SDL's postFinishLaunch, and the
 // main run loop only ran inside SDL's pump. Two things followed. The thread
 // that ticks the sim may never join the frame work interval (UIKit owns the
 // main thread's, R23-1), and on Austin's phone that tick ran ~10x slower in
@@ -1811,9 +1810,15 @@ static void geEngineLockDrop(CFRunLoopObserverRef o, CFRunLoopActivity a, void *
 	}
 }
 
+// 1.1.0: lock order. The engine lock comes first, then the AL lock
+// (audio_pc.c portAudioIntMask, a real mutex since upstream 1.1.0). A yield with
+// the AL lock held would let the main thread take the engine lock and wait for
+// the AL lock while ge-sim waits for the engine lock, so there is none
+extern int portAudioLockHeld(void);
+
 int geIosSimYieldBegin(void)
 {
-	if (!t_simHolds) {
+	if (!t_simHolds || portAudioLockHeld()) {
 		return 0;
 	}
 	t_simHolds = 0;
@@ -1925,7 +1930,7 @@ static void *geSimThreadMain(void *arg)
 	atomic_store_explicit(&s_simWgState, t_wgJoined, memory_order_relaxed);
 
 	// The main thread holds the lock until its run loop first sleeps, i.e.
-	// until geEngineMain has returned through SDL's postFinishLaunch.
+	// until geEngineMain has returned through ge_ios_main.m's boot timer.
 	pthread_mutex_lock(&s_engineLock);
 	t_simHolds = 1;
 	s_simEntry(NULL);   // mainproc: never returns in practice
@@ -1964,9 +1969,9 @@ int geIosSimThreadStart(void (*entry)(void *))
 	// SDL's own iOS pump runs the MAIN run loop from inside SDL_PumpEvents
 	// (UIKit_PumpEvents). From here the main run loop is UIKit's, and the
 	// SDL_PollEvent calls fast3d makes on ge-sim only drain SDL's queue (and
-	// update the joysticks), under the engine lock. SDL turns this off itself
-	// once SDL_main returns; doing it first closes the gap.
-	SDL_iPhoneSetEventPump(SDL_FALSE);
+	// update the joysticks), under the engine lock. ge_ios_main.m turns this
+	// off too once geSDLMain returns; doing it first closes the gap.
+	SDL_SetiOSEventPump(false);
 
 	pthread_t th;
 	const int rc = pthread_create(&th, &attr, geSimThreadMain, NULL);
@@ -1978,7 +1983,7 @@ int geIosSimThreadStart(void (*entry)(void *))
 		CFRelease(drop);
 		s_mainHolds = 0;
 		pthread_mutex_unlock(&s_engineLock);
-		SDL_iPhoneSetEventPump(SDL_TRUE);
+		SDL_SetiOSEventPump(true);
 		char line[128];
 		snprintf(line, sizeof(line), "[pacing] sim thread FAILED (pthread_create rc=%d): the game loop stays on main", rc);
 		NSLog(@"projectmidas: %s", line);
@@ -1990,42 +1995,88 @@ int geIosSimThreadStart(void (*entry)(void *))
 	return 1;
 }
 
+// port/fast3d/gfx_sdl3.cpp — the engine's one SDL window (NULL before videoInit).
+// SDL3 made text input and relative mouse per window; there is only ever this
+// one here (SDL allows one window per display on UIKit).
+extern SDL_Window *gfx_sdl_get_window(void);
+
+static void geMainTextInput(BOOL on)
+{
+	SDL_Window *w = gfx_sdl_get_window();
+	if (!w) {
+		return;
+	}
+	if (on) {
+		SDL_StartTextInput(w);
+	} else {
+		SDL_StopTextInput(w);
+	}
+}
+
 void geIosSdlStartTextInput(void)
 {
 	if (pthread_main_np()) {
-		SDL_StartTextInput();
+		geMainTextInput(YES);
 		return;
 	}
-	dispatch_async(dispatch_get_main_queue(), ^{ SDL_StartTextInput(); });
+	dispatch_async(dispatch_get_main_queue(), ^{ geMainTextInput(YES); });
 }
 
 void geIosSdlStopTextInput(void)
 {
 	if (pthread_main_np()) {
-		SDL_StopTextInput();
+		geMainTextInput(NO);
 		return;
 	}
-	dispatch_async(dispatch_get_main_queue(), ^{ SDL_StopTextInput(); });
+	dispatch_async(dispatch_get_main_queue(), ^{ geMainTextInput(NO); });
 }
 
+static int geMainRelativeMouse(int on)
+{
+	SDL_Window *w = gfx_sdl_get_window();
+	return (w && SDL_SetWindowRelativeMouseMode(w, on != 0)) ? 1 : 0;
+}
+
+// Returns SDL3's sense, like the call it stands in for: non-zero = success
+// (SDL2's was 0 = success). Off the main thread the answer is "queued".
 int geIosSdlSetRelativeMouseMode(int on)
 {
 	if (pthread_main_np()) {
-		return SDL_SetRelativeMouseMode(on ? SDL_TRUE : SDL_FALSE);
+		return geMainRelativeMouse(on);
 	}
 	// With a GCMouse this ends in UIKit (setNeedsUpdateOfPrefersPointerLocked).
-	dispatch_async(dispatch_get_main_queue(), ^{ SDL_SetRelativeMouseMode(on ? SDL_TRUE : SDL_FALSE); });
-	return 0;
+	dispatch_async(dispatch_get_main_queue(), ^{ geMainRelativeMouse(on); });
+	return 1;
 }
 
 int geIosSdlShowSimpleMessageBox(unsigned int flags, const char *title, const char *message, void *window)
 {
-	// SDL_uikitmessagebox.m dispatch_syncs to the main queue off the main
-	// thread; the main thread needs the engine lock to run that block.
+	if (pthread_main_np()) {
+		return SDL_ShowSimpleMessageBox(flags, title, message, (SDL_Window *)window) ? 1 : 0;
+	}
+	// SDL2 dispatch_synced to the main queue itself. SDL3 queues the box for the
+	// main thread's next SDL_PumpEvents instead, and once ge-sim runs the main
+	// thread never pumps, so the caller would wait for ever. Do
+	// what SDL2 did. The main thread needs the engine lock to run the block.
+	if (portAudioLockHeld()) {
+		NSLog(@"projectmidas: error box not shown (the caller holds the AL lock): %s", message ? message : "");
+		return 0;   // no yield is allowed here, so waiting for the main thread would never end
+	}
 	const int tok = geIosSimYieldBegin();
-	const int r = SDL_ShowSimpleMessageBox(flags, title, message, (SDL_Window *)window);
+	// From the run loop, not the main QUEUE: SDL's box runs a nested run loop
+	// until a button is hit, and inside a main-queue block that loop can never
+	// drain the main queue, which UIKit needs to deliver the tap. The box came
+	// up and OK did nothing.
+	__block bool ok = false;
+	dispatch_semaphore_t done = dispatch_semaphore_create(0);
+	CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, ^{
+		ok = SDL_ShowSimpleMessageBox(flags, title, message, (SDL_Window *)window);
+		dispatch_semaphore_signal(done);
+	});
+	CFRunLoopWakeUp(CFRunLoopGetMain());
+	dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
 	geIosSimYieldEnd(tok);
-	return r;
+	return ok ? 1 : 0;   // non-zero = shown, as SDL3's bool
 }
 
 #pragma mark - Phase 6 M3: the compositor as the clock (D-050)

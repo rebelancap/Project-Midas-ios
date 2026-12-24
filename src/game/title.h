@@ -24,9 +24,8 @@ extern s32 gunbarrelTimer;
 extern u32 D_8002A7D0;
 
 Gfx *titleRenderFolderMenuBackground(Gfx *gdl, s32 xOffset, struct FolderSelectColour *topColour, struct FolderSelectColour *bottomColour);
-#ifdef PORT
-/* Round 3 census: front.c called these implicitly (int return truncates the Gfx pointer). */
+/* PORT: prototypes for title.c functions that other files called undeclared (implicit int: a pointer/float/narrow return was garbled on 64-bit) */
 Gfx *retrieve_display_rareware_logo(Gfx *gdl);
 Gfx *renderGunbarrelEyeIntroSequence(Gfx *gdl);
-#endif
+
 #endif

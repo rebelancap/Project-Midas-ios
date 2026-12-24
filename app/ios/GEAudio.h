@@ -17,7 +17,7 @@
 //
 // Modes 3 and 4 have no session equivalent — iOS ducks OTHER apps for you and
 // never ducks you — so they are a gain the engine's mixer multiplies into each
-// block just before SDL_QueueAudio (port/src/audio.c audioSetHostGain, ramped
+// block just before SDL_PutAudioStreamData (audioSetHostGain, ramped
 // over ~0.2 s). "Another app is playing" = isOtherAudioPlaying ||
 // secondaryAudioShouldBeSilencedHint, polled.
 //
@@ -32,7 +32,7 @@
 // TRAP 2: the FIRST activation is the one that interrupts other apps, and
 // setActive:YES on an already-active session is a no-op. +start therefore runs
 // before the engine opens its SDL device (ge_ios_main.m) and also steers SDL
-// via the SDL_AUDIO_CATEGORY env var, so a mode picked last session is right on
+// via SDL_HINT_AUDIO_CATEGORY, so a mode picked last session is right on
 // this launch; a runtime switch INTO Stop Other Audio bounces the session once.
 //
 // Every category set logs one `[audio] session category … options …` line; a

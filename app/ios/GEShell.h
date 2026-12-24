@@ -35,7 +35,12 @@ int geEngineMain(int argc, char **argv);
  * Put SDL's sceneless UIWindow onto the foreground scene. Returns how many
  * windows it moved.
  *
- * This is load-bearing, not insurance, and PD measured it (its D-038): once an
+ * SINCE 1.1.0 (SDL3) IT IS INSURANCE: SDL 3.4.18 creates its window on the
+ * active scene, so this should always return 0, and a "[scene] grafted" line in
+ * shell.log on iOS means the window was created before any scene connected. What
+ * follows is why it was load-bearing under SDL2, and what its absence looks like.
+ *
+ * PD measured it (its D-038): once an
  * app declares a UIApplicationSceneManifest — which is MANDATORY on the iOS 27
  * SDK, or UIKit SIGTRAPs at launch before any of our code runs — a UIWindow
  * that SDL built the pre-scene way (-initWithFrame:, no windowScene) appears in
@@ -151,8 +156,10 @@ UIEdgeInsets geShellSafeInsets(UIView *view);
  * PORTRAIT-shaped window, and SDL's window is the one window on this phone
  * that nothing else will ever put back.
  *
- * SDL builds its UIWindow the pre-scene way and GEShell grafts it onto the
- * scene afterwards (§5c), so it has no root view controller UIKit will
+ * (Written for SDL2; SDL3's window is born on the scene, and the watch stays
+ * because the Markup and app-switcher layouts are the system's doing.)
+ * SDL2 built its UIWindow the pre-scene way and GEShell grafted it onto the
+ * scene afterwards (§5c), so it had no root view controller UIKit would
  * consult, no supported-orientation mask, and no autoresizing relationship
  * with the scene. When the system presents something of its own OVER the app
  * -- the screenshot thumbnail and its Markup editor is the one Austin hits --

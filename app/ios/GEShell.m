@@ -326,8 +326,8 @@ UIEdgeInsets geShellSafeInsets(UIView *view)
  * Round 35 (Austin, first headset run of 0.0.0.11: "the window does NOT have
  * rounded corners like a visionOS window should").
  *
- * visionOS rounds the windows it manages. SDL2's UIWindow is born sceneless
- * and is adopted into the scene by geGraftSDLWindows() as a SECOND window,
+ * visionOS rounds the windows it manages. SDL's UIWindow is a SECOND window on
+ * SwiftUI's scene (SDL3 creates it there; SDL2's was grafted on),
  * which the system does not round; it is opaque and Metal-backed across the
  * whole scene, so it paints square corners over the rounded ones. The recipe
  * is the sibling family's (perfect-dark-ios PDHostViewController.m "WEAR THE

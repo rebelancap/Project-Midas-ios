@@ -36,8 +36,8 @@
    - No LSRequiresIPhoneOS, no UISupportedInterfaceOrientations(~ipad): a
      visionOS window is user-resizable and has no orientation.
    - No UIStatusBarHidden / UIViewControllerBasedStatusBarAppearance: no status
-     bar; SDL's status-bar calls are compiled out by
-     patches/sdl2/visionos-compat.patch.
+     bar; SDL3's status-bar calls are compiled out on
+     visionOS by SDL itself.
    - No CADisableMinimumFrameDurationOnPhone (an iPhone ProMotion gate) and no
      UIRequiredDeviceCapabilities (xrOS is arm64 + Metal by definition).
 

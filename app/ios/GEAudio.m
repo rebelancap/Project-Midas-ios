@@ -4,13 +4,14 @@
 #import "GEDefaults.h"
 #import <AVFoundation/AVFoundation.h>
 #import <UIKit/UIKit.h>
+#include <SDL3/SDL_hints.h>
 
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <math.h>
 
 // port/include/audio.h — the engine's host gain, multiplied into each mixed
-// block just before SDL_QueueAudio and ramped there.
+// block just before SDL_PutAudioStreamData and ramped there.
 extern void  audioSetHostGain(float gain);
 extern float audioGetHostGain(void);
 
@@ -27,7 +28,7 @@ static BOOL sArmed = NO;
 static _Atomic(float) sDuck = 1.0f;     // the other-app factor; read by describe
 static _Atomic(int) sOtherOverride = -1; // dev bridge: -1 real, 0/1 forced
 static _Atomic(int) sOtherSeen = 0;      // last geOtherAudioPlaying answer
-static _Atomic(int) sSdlPlayback = 0;    // 1 = SDL_AUDIO_CATEGORY=playback is set
+static _Atomic(int) sSdlPlayback = 0;    // 1 = SDL_HINT_AUDIO_CATEGORY=playback is set
 
 static dispatch_queue_t geAudioQueue(void)
 {
@@ -132,23 +133,26 @@ static void geRecomputeDuck(AVAudioSession *s)
 	}
 }
 
-/// SDL reads SDL_AUDIO_CATEGORY (the env var outranks a plain SDL_SetHint) each
-/// time it opens or closes a device. "playback" = Playback without
-/// MixWithOthers; unset = its Playback|Mix|Duck default. In SDL2 2.32 the
-/// "playback" branch still adds DuckOthers (which implies Mix), so SDL never
-/// produces a truly non-mixable session on its own — our own activation in
+/// SDL reads SDL_HINT_AUDIO_CATEGORY each time it opens or closes a device
+/// (SDL_coreaudio.m UpdateAudioSession). "playback" = Playback without
+/// MixWithOthers; unset = its Playback|Mix|Duck default. The "playback" branch
+/// still adds DuckOthers (which implies Mix), in SDL 3.4.18 as in 2.32, so SDL
+/// never produces a truly non-mixable session on its own — our own activation in
 /// +start, BEFORE the engine opens the device, is what actually stops the other
-/// app at launch; the hint only narrows the gap. Main thread only (setenv is
-/// not safe against a concurrent getenv on another thread mid-realloc, and
-/// SDL's device open is on the main thread here).
+/// app at launch; the hint only narrows the gap.
+///
+/// A HINT, not setenv (1.1.0): SDL3 copies the environment once, on first
+/// use, so a later setenv/unsetenv from the settings page is never seen. OVERRIDE
+/// priority outranks an environment variable, as our setenv used to. Hints lock
+/// internally, so the thread no longer matters.
 static void geSteerSDL(NSInteger mode)
 {
 	if (mode == 0) {
-		setenv("SDL_AUDIO_CATEGORY", "playback", 1);
+		SDL_SetHintWithPriority(SDL_HINT_AUDIO_CATEGORY, "playback", SDL_HINT_OVERRIDE);
 	} else {
-		unsetenv("SDL_AUDIO_CATEGORY");
+		SDL_ResetHint(SDL_HINT_AUDIO_CATEGORY);
 	}
-	// Mirrored so the bridge thread never calls getenv() against a setenv().
+	// Mirrored for the bridge's state line.
 	atomic_store_explicit(&sSdlPlayback, mode == 0 ? 1 : 0, memory_order_relaxed);
 }
 
@@ -383,10 +387,10 @@ static void geSpatialTick(void)
 			dispatch_async(geAudioQueue(), ^{ geApply(@"did-become-active"); });
 		}];
 
-		GELog(@"[audio] session armed — Playback, mode %ld %@, SDL_AUDIO_CATEGORY=%s, "
+		GELog(@"[audio] session armed — Playback, mode %ld %@, SDL category hint %s, "
 		      @"re-asserted on drift (4 Hz poll + route/interruption/hint/active)",
 		      (long)mode, GEAudio.modeTitles[(NSUInteger)mode],
-		      getenv("SDL_AUDIO_CATEGORY") ?: "(unset)");
+		      SDL_GetHint(SDL_HINT_AUDIO_CATEGORY) ?: "(unset)");
 	});
 }
 

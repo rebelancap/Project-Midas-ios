@@ -56,12 +56,11 @@
 	     EXC_BREAKPOINT before any of our code runs — on the device AND on the
 	     simulator, because it is the LINKED SDK that is checked. TN3187.
 
-	     One scene, GESceneDelegate, which also grafts SDL's sceneless UIWindow
-	     onto it: SDL 2.32.8 has no scene support and builds its window with
-	     -initWithFrame:, and with a manifest declared such a window appears in
-	     neither UIApplication.windows nor any scene's windows array, so nothing
-	     composites it — a black screen at a perfect frame rate. The key goes
-	     INSIDE the manifest dict; outside it, it is silently ignored. -->
+	     One scene, GESceneDelegate, which starts the engine once the scene is
+	     connected (SDL3 creates its window on a scene). GEAppDelegate names the
+	     same class and configuration in code; keep the two in step
+	     (GESceneDelegate.m). The key goes INSIDE the manifest dict; outside it,
+	     it is silently ignored. -->
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>
@@ -165,11 +164,12 @@
 	</array>
 
 	<!-- Insurance, not a feature: nothing in this app scans for Bluetooth.
-	     SDL's iOS HIDAPI backend opens a CBCentralManager when the Steam
+	     SDL's iOS HIDAPI backend would open a CBCentralManager when the Steam
 	     HIDAPI hint is on (upstream's inputInit sets it), and iOS TERMINATES
-	     an app that touches CoreBluetooth without this key. ge_ios_main.m
-	     overrides that hint off at OVERRIDE priority; if anything ever reaches
-	     CoreBluetooth anyway it must prompt, never abort. -->
+	     an app that touches CoreBluetooth without this key. Our SDL3 is built
+	     without HIDAPI and ge_ios_main.m overrides the hint off as well; if
+	     anything ever reaches CoreBluetooth anyway it must prompt, never
+	     abort. -->
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>Project Midas can connect to Bluetooth game controllers.</string>
 	<key>NSBluetoothPeripheralUsageDescription</key>

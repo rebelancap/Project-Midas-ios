@@ -1,4 +1,5 @@
 #include <ultra64.h>
+#include "port_util.h" /* portEnv*: cached environment switches */
 #include <assert.h>
 #include <bondgame.h>
 #include <bondtypes.h>
@@ -39,6 +40,9 @@
 #include "objective_status.h"
 #include "stan.h"
 #include "tex.h"
+/* PORT: these declare functions this file called undeclared (implicit int on 64-bit) */
+#include "lightfixture.h"
+#include "port_game.h"
 
 
 // bss
@@ -425,16 +429,11 @@ void chrpropDetach(PropRecord* prop) {
 }
 
 
-#ifndef TARGET_N64
 /* PORT: a model's translucent pass is authored for submission order (parts
  * back-to-front), but the renderer's deferred transparency pass re-sorts per
  * triangle and drew e.g. the Depot chair stem over its seat. So bracket every
- * model's alpha pass as one sort group (G_DXLU_GROUP_EXT, gfx_pc.cpp): order
+ * model's alpha pass as one sort group (PORT_DXLU_GROUP, port_gbiex.h): order
  * inside is kept and the model sorts as a unit at its mean depth. */
-#define PORT_DXLU_GROUP(gdl, mode) do { (gdl)->words.w0 = (u32) 0x49 << 24 /* G_DXLU_GROUP_EXT */; (gdl)->words.w1 = (mode); (gdl)++; } while (0)
-#else
-#define PORT_DXLU_GROUP(gdl, mode) do { } while (0)
-#endif
 
 /**
  * Address: 7F03A62C
@@ -448,6 +447,66 @@ Gfx *chrpropRender(Gfx * gdl, PropRecord *prop, s32 withalpha)
 #endif
 
     type = prop->type;
+
+    {   /* PORT: GE_ORTHO map captures (harness_ortho.c) show the level, not
+         * who is in it: no guards, no player, no explosions or smoke (Dam's
+         * player at the start came out as a starburst over the start tile) */
+        extern s32 portOrthoActive(void);
+
+        if (portOrthoActive())
+        {
+            if (type != PROP_TYPE_OBJ && type != PROP_TYPE_DOOR && type != PROP_TYPE_WEAPON)
+            {
+                return gdl;
+            }
+            /* ...nor what drives or flies around it (Dam's two start trucks
+             * drew as a 3000-unit slab across the start) */
+            if (prop->obj != NULL && (prop->obj->type == PROPDEF_VEHICHLE || prop->obj->type == PROPDEF_AIRCRAFT
+                                      || prop->obj->type == PROPDEF_TANK))
+            {
+                return gdl;
+            }
+            {   /* ...nor objects far from the shot's tile: with every object on screen
+                 * (propobj.c posIsOnScreen) one far away - in a room as big as Dam's
+                 * lake, which the room cull lets through - overflowed s15.16 about
+                 * the camera into starburst fans */
+                extern void portOrthoTile(f32 *cx, f32 *cz, f32 *hw);
+                f32 cx, cz, hw;
+
+                portOrthoTile(&cx, &cz, &hw);
+                hw += 3000.0f;
+                if (prop->pos.x < cx - hw || prop->pos.x > cx + hw || prop->pos.z < cz - hw || prop->pos.z > cz + hw)
+                {
+                    return gdl;
+                }
+            }
+            {   /* GE_ORTHOOBJY="lo,hi" (mapall's objects pass): only objects whose position
+                 * lies in a layer's height range - each object drawn whole, with its layer */
+                static s32 init;
+                static f32 lo = -1.0e9f, hi = 1.0e9f;
+
+                if (!init)
+                {
+                    const char *e = getenv("GE_ORTHOOBJY");
+
+                    init = 1;
+                    if (e != NULL)
+                    {
+                        sscanf(e, "%f,%f", &lo, &hi);
+                    }
+                }
+                if (prop->pos.y < lo || prop->pos.y >= hi)
+                {
+                    return gdl;
+                }
+                if (type == PROP_TYPE_DOOR && getenv("GE_ORTHOOBJONLY") != NULL)
+                {   /* doors come with their layer's own capture: drawn with no top cut,
+                     * Dam's security gate came out as a starburst */
+                    return gdl;
+                }
+            }
+        }
+    }
 
     if (type == PROP_TYPE_CHR)
     {
@@ -508,7 +567,7 @@ Gfx *chrpropsRenderPass(Gfx *gdl, s32 roomid, s32 renderpass)
     s32 unused3;
     s32 unused4;
 
-    if (bossGetStageNum() == LEVELID_CUBA)
+    if (portStageIsCredits())   /* PORT: not a Multiplayer cart's arena on Cuba's number (player.c) */
     {
         if (renderpass == 0)
         {
@@ -1007,7 +1066,37 @@ void chraiDefaultWeaponFireHandler(s32 hand)
     dest.y = (shotdata.dir.y * M_U16_MAX_VALUE_F) + shotdata.gunpos.y;
     dest.z = (shotdata.dir.z * M_U16_MAX_VALUE_F) + shotdata.gunpos.z;
 
-    if (walkTilesBetweenPoints_NoCallback(&fromtile, playerprop->pos.x, playerprop->pos.z, shotdata.gunpos.x, shotdata.gunpos.z))
+
+    {   /* GE_CUTSCENEFIRE=1 (dev, bondview2.c): each player shot - where it
+         * starts (the view camera), Bond, and whether the tile walk from Bond
+         * to the camera lets it through */
+
+        if (portCutsceneFireHarness())
+        {
+            StandTile *t = playerprop->stan;
+            const s32 ok = walkTilesBetweenPoints_NoCallback(&t, playerprop->pos.x, playerprop->pos.z, shotdata.gunpos.x, shotdata.gunpos.z);
+
+            printf("ge: cutsceneshot: cam %d | from %.0f %.0f %.0f dir %.2f %.2f %.2f | bond %.0f %.0f %.0f | camtile %d | walk %d\n",
+                   (int) g_CameraMode, shotdata.gunpos.x, shotdata.gunpos.y, shotdata.gunpos.z,
+                   shotdata.dir.x, shotdata.dir.y, shotdata.dir.z,
+                   playerprop->pos.x, playerprop->pos.y, playerprop->pos.z,
+                   (int) (g_CurrentPlayer->cameratile != NULL), (int) ok);
+        }
+    }
+    s32 portWalked = walkTilesBetweenPoints_NoCallback(&fromtile, playerprop->pos.x, playerprop->pos.z, shotdata.gunpos.x, shotdata.gunpos.z);
+
+    /* CUTSCENE ACTIONS (bondview2.c): a cinema camera is often off the
+     * floor Bond stands on (the Dam intro, Silo), and then this walk drops
+     * the shot. Murk 2026-11-01: land it from the camera in every cinema -
+     * the walk on from the camera starts at the tile the game keeps for the
+     * view camera (bondviewSetCurrentPlayerPosition). Not vanilla: a 2.x pad
+     * on N64 drops those shots. */
+    if (!portWalked && portCutsceneActionsLive() && g_CurrentPlayer->cameratile != NULL)
+    {
+        fromtile = g_CurrentPlayer->cameratile;
+        portWalked = 1;
+    }
+    if (portWalked)
     {
         distscale = get_room_data_float1() * bgGetLevelVisibilityScale();
         playerpos = bondviewGetCurrentPlayersPosition();
@@ -1052,13 +1141,10 @@ void chraiDefaultWeaponFireHandler(s32 hand)
 
         visited[startroom] = 1;
 
-#ifndef TARGET_N64
         { /* VANILLA BUG FIX: the stan-tile walk can land in a room beyond a
            * portal, so test every room drawn this frame and keep the closest
            * hit, letting no near wall be skipped. Off during demo playback
            * (it can shift the impact-sound RNG) and with fix_shootthrough=0. */
-            extern s32 portFixShootThrough(void);
-            extern s32 get_is_ramrom_flag(void);
 
             /* Complex: the fix misbehaves outside a few verified rooms, so it
              * applies only to shots fired from room 16, 10, 11, 5 or 26;
@@ -1134,19 +1220,6 @@ void chraiDefaultWeaponFireHandler(s32 hand)
                 }
             }
         }
-#else
-        if (bestroom <= 0)
-        {
-            if (g_BgPortals[0].offset_portal != 0)
-            {
-                bestroom = chrpropFindFirstBgHitInConnectedRooms(getTileRoom(getCurrentPlayerProp()->stan), playerpos, &stanhit, &hitdir, &scaleddir, visited, &bghit);
-            }
-            else
-            {
-                bestroom = chrpropFindClosestBgHitRoom(getTileRoom(getCurrentPlayerProp()->stan), playerpos, &stanhit, &hitdir, &scaleddir, visited, &bghit);
-            }
-        }
-#endif
 
         if (bestroom > 0)
         {
@@ -1254,31 +1327,12 @@ void chraiDefaultWeaponFireHandler(s32 hand)
             }
             else
             {
-#ifdef TARGET_N64
-                impact_sounds = g_HitTypeSounds[((u8 *) (&g_Textures[bghit.texturenum]))[0] & 0xf];
-#else
                 /* PORT: IDO packs the image_entry bitfields MSB-first, so byte
                  * 0's low nibble is hitTexture; GCC on little-endian packs
                  * LSB-first and this read the wrong nibble (hitSound), giving
                  * the wrong impact material. */
                 impact_sounds = g_HitTypeSounds[g_Textures[bghit.texturenum].hitTexture];
 
-                { /* diagnostic (GE_DUMP_BOND): name the BG texture a shot
-                   * lands on - the F2.5 blue-floor hunt (shoot the floor,
-                   * read its texnum). */
-                    extern char *getenv(const char *);
-                    extern int printf(const char *, ...);
-                    static s32 dump = -1;
-                    if (dump < 0) dump = getenv("GE_DUMP_BOND") != NULL;
-                    if (dump)
-                    {
-                        printf("bghit: texnum=%d material=%d pos=(%.0f,%.0f,%.0f)\n",
-                               bghit.texturenum,
-                               (s32) g_Textures[bghit.texturenum].hitTexture,
-                               besthitpos.x, besthitpos.y, besthitpos.z);
-                    }
-                }
-#endif
             }
 #ifdef PORT
             /* D-102 instrument: one line per background impact. */
@@ -1618,7 +1672,7 @@ void chraiFistAttackHandler(s32 hand, s32 item_id)
         }
     }
 
-    if ((!hit) && (item_id == ITEM_FIST))
+    if ((!hit) && (item_id == ITEM_FIST || (item_id == ITEM_KNIFE && portModeCtfFlagSwing())))   /* PORT: the flag swung as the knife sounds as the fist (game_modes.c) */
     {
         sndPlaySfx(g_musicSfxBufferPtr, PUNCHING_AIR_SFX, 0);
     }
@@ -1699,6 +1753,7 @@ void chraiCheckUseHeldItem(s32 hand)
 /**
  * Address 0x7F03C294.
 */
+
 void chraiCheckUseHeldItems(void)
 {
     chraiCheckUseHeldItem(GUNRIGHT);
@@ -1718,9 +1773,9 @@ void propExecuteTickOperation(PropRecord *prop, TICKOP op)
             if (prop->obj->state & PROPSTATE_RESPAWN) //matches only if called directly (not propobj)
             {
                 #ifndef VERSION_EU
-                prop->timetoregen = 0x4B0;
+                prop->timetoregen = portMpRegenTicks(0x4B0);   /* PORT: sooner in a full game (game_modes.c) */
                 #else
-                prop->timetoregen = 0x3E8;
+                prop->timetoregen = portMpRegenTicks(0x3E8);
                 #endif
                 propobj->runtime_bitflags |= RUNTIMEBITFLAG_00000800;
                 propobj->runtime_bitflags &= ~RUNTIMEBITFLAG_REMOVE;
@@ -1809,6 +1864,14 @@ bool bond_interact_object(void)
     prop = propFindForInteract();
     tickop = TICKOP_NONE;
 
+
+    {   /* GE_CUTSCENEFIRE=2 (dev, bondview2.c): what a use press picked */
+        if (portCutsceneFireHarness() == 2)
+        {
+            printf("ge: cutsceneuse: picked %s%s\n", prop == NULL ? "nothing" : "prop type ",
+                   prop == NULL ? "" : (prop->type == PROP_TYPE_DOOR ? "door" : "other"));
+        }
+    }
     if (prop)
     {
         switch (prop->type)
@@ -1854,6 +1917,13 @@ s32 chrpropIsFarFromPlayers(PropRecord* prop)
     for (i = 0; i < player_count; i++)
     {
         player_prop = g_playerPointers[i]->prop;
+        /* PORT (tester 2026-12-15): a dead player lying by a pickup kept it from coming back
+         * until the respawn - never, on a last life. Only the living hold it back; online, nor
+         * does a seat nobody holds. */
+        if (g_playerPointers[i]->bonddead)
+        {
+            continue;
+        }
         pos_diff.x = player_prop->pos.x - prop->pos.x;
         pos_diff.y = player_prop->pos.y - prop->pos.y;
         pos_diff.z = player_prop->pos.z - prop->pos.z;
@@ -2042,7 +2112,7 @@ void chrpropTick(void)
                 // Update MP character bullet tracers.
                 if (prop->chr != NULL)
                 {
-                    if (getPlayerCount() >= 2)
+                    if (portMultiRegime())
                     {
                         chr = prop->chr;
                         gunAdvanceBeamTimer(&chr->beams[0]);
@@ -2513,14 +2583,12 @@ f32 chrpropScoreAutoAimTarget(PropRecord *targetprop, coord3d *aimpos, f32 *worl
     testpos.z = aimpos->z;
     transform3Dto2DCoords(&testpos, (coord3d*)screen_bottom_edge);
 
-#ifndef TARGET_N64
     /* Widescreen: pin projected x back to the authored 4:3 space, since the
      * widened projection shrinks guard spans and would weaken autoaim and make
      * it depend on window aspect. Y is untouched; this is a no-op at 4:3. */
     aim_screen[0] = bondviewAimPinX(aim_screen[0]);
     screen_left_edge[0] = bondviewAimPinX(screen_left_edge[0]);
     screen_right_edge[0] = bondviewAimPinX(screen_right_edge[0]);
-#endif
 
     if (screen_bottom_edge[1] >= autoaim_top && autoaim_bottom >= screen_top_edge[1])
     {
@@ -2535,7 +2603,7 @@ f32 chrpropScoreAutoAimTarget(PropRecord *targetprop, coord3d *aimpos, f32 *worl
             {
                 horizontal_tolerance = (screen_right_edge[0] - screen_left_edge[0]) * 1.5f;
 
-                if (getPlayerCount() == 1)
+                if (portSoloRegime())
                 {
                     horizontal_tolerance = horizontal_tolerance * difficulty;
                 }
@@ -2663,6 +2731,13 @@ void chrpropUpdateAutoaimTarget(void)
             {
                 continue;
             }
+            if (candidate_prop->type == PROP_TYPE_VIEWER && portCoopActive())
+            {   /* Co-Op: the other players are teammates, whose shots and ours
+                 * do each other no harm - never an auto-aim target (Murk: "Auto
+                 * Aim will auto aim other players in coop") */
+                continue;
+            }
+
 
             candidate_chr = candidate_prop->chr;
 
@@ -3149,6 +3224,10 @@ void roomGetProps(s32 *rooms)
     s32 room;
     s32 i;
     s32 j;
+    /* PORT: a mark per propnum replaces the "already in the list" scan, which made each call
+     * quadratic in the props of the rooms. The list and its order are unchanged. */
+    static u8 seen[MAX_PROPS];
+    s16 *ptr;
 
     room = *rooms;
 
@@ -3168,17 +3247,12 @@ void roomGetProps(s32 *rooms)
 
                 if (propnum >= 0)
                 {
-                    // Check if it's in the list already
-                    s16 *ptr = ptr_list_object_lookup_indices;
-
-                    while (ptr < writeptr)
+                    /* PORT: the list holds PTR_LIST_OBJECT_LOOKUP_INDICES_LEN entries with its -1; past that,
+                     * props are left out rather than written over the memory that follows it. */
+                    if (propnum < MAX_PROPS && !seen[propnum]
+                        && writeptr < ptr_list_object_lookup_indices + PTR_LIST_OBJECT_LOOKUP_INDICES_LEN - 1)
                     {
-                        if (*ptr == propnum) { break; }
-                        ptr++;
-                    }
-
-                    if (ptr == writeptr)
-                    {
+                        seen[propnum] = 1;
                         // Prop is not in the list, so insert it
                         *writeptr = propnum;
                         writeptr++;
@@ -3191,6 +3265,11 @@ void roomGetProps(s32 *rooms)
 
         rooms++;
         room = *rooms;
+    }
+
+    for (ptr = ptr_list_object_lookup_indices; ptr < writeptr; ptr++)
+    {
+        seen[*ptr] = 0;
     }
 
     *writeptr = -1;
@@ -3752,10 +3831,6 @@ void sub_GAME_7F03ECC0(f32 x1, f32 x2, f32 y1, f32 y2, f32 z1, f32 z2, Mtxf *m, 
 filterloop:
     if ((((i != minxi) && (i != maxxi)) && (i != maxzi)) && (i != minzi))
     {
-#ifdef TARGET_N64
-        rem[cnt] = i;
-        cnt++;
-#else
         /* when extreme indices coincide (axis-aligned boxes) more than 4
          * corners survive the filter and rem[4] overflows (sanitizer catch
          * #9). Downstream reads only rem[0..3], so keeping the first four
@@ -3765,7 +3840,6 @@ filterloop:
             rem[cnt] = i;
             cnt++;
         }
-#endif
     }
 
     i++;

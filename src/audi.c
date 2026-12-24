@@ -13,6 +13,9 @@
 #include <stdlib.h>
 #endif
 #endif
+/* PORT: these declare functions this file called undeclared (implicit int on 64-bit) */
+#include "init.h"
+#include "port_game.h"
 
 /**
  * EU .data, offset from start of data_seg : 0x23A0
@@ -367,9 +370,6 @@ void amCreateAudioManager(ALSynConfig* alconf)
 
     if (alconf->fxType == AL_FX_CUSTOM)
     {
-#ifdef TARGET_N64
-        s32 sp48[CUSTOM_FX_SECTION_COUNT * CUSTOM_FX_SECTION_SIZE + 2] = CUSTOM_FX_PARAMS_N;
-#else
         /* array-from-array copy-init is an IDO extension; the stack copy is
          * load-bearing (alInit mutates params) so replicate it by loop */
         s32 sp48[CUSTOM_FX_SECTION_COUNT * CUSTOM_FX_SECTION_SIZE + 2];
@@ -378,7 +378,6 @@ void amCreateAudioManager(ALSynConfig* alconf)
         {
             sp48[fxi] = CUSTOM_FX_PARAMS_N[fxi];
         }
-#endif
         alconf->params = sp48;
         alInit(&g_AudioManager.g, alconf);
     }
@@ -431,6 +430,10 @@ void amStartAudioThread(void)
     audioSyncArm();
 #endif
     osStartThread(&g_AudioManager.audioThread);
+    { /* the port's own audio thread (audio_pc.c) starts here too: alInit and
+       * alSynNew have run, and the players register under the AL lock */
+        portAudioThreadStart();
+    }
 }
 
 /**
@@ -687,14 +690,12 @@ s32 amDmaCallback(s32 addr, s32 len, void* state)
     s32 buffEnd;
     DMABuffer *lastDmaPtr;
 
-#ifndef TARGET_N64
     /* PORT: the sample tables are compiled in (port/src/segments.c) and alBnkfNew turned every
      * wavetable base into a host pointer, so the "ROM address" is already the
      * data; return it with no DMA. */
     (void)freeBuffer; (void)delta; (void)dmaPtr;
     (void)addrEnd; (void)buffEnd; (void)lastDmaPtr; (void)state; (void)len;
     return addr;
-#endif
 
     lastDmaPtr = NULL;
     dmaPtr = g_DmaState.firstUsed;

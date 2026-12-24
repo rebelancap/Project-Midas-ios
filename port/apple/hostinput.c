@@ -846,7 +846,7 @@ int geHostSplitScreenPlayers(void)
 /* Donor gesched.c: GEPacing's `sim_ticks 0/1/2+` column - how many presents
  * since the last call carried 0, 1 and 2+ sim ticks. Round 9c: real, from
  * Midas's own tick counter (g_GlobalTickCount, the one the title-bar `tps`
- * reads). geTickNotePresent is called by gfx_sdl2.cpp's GE_IOS arm after each
+ * reads). geTickNotePresent is called by gfx_sdl3.cpp's GE_IOS arm after each
  * present; both run on the presenting thread, so the bins need no lock. */
 extern s32 g_GlobalTickCount;   /* src/game/lv.c */
 static s32 s_tickAtPresent;

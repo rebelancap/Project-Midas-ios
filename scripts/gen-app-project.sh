@@ -8,7 +8,7 @@
 #
 # Why a generated spec at all (PD's gen-app-project.sh, same shape): the
 # marketing version has exactly ONE source of truth in this repo — the VERSION
-# and DEV_ITERATION files (~/dev/CLAUDE.md §Versioning: pre-first-release OTA
+# and DEV_ITERATION files (versioning: pre-first-release OTA
 # builds are 0.0.0.1, 0.0.0.2, …). A literal in project.yml is a second one, and
 # the two drift the first time someone bumps only one of them. app/project.yml
 # therefore carries the tokens GE_MARKETING_VERSION and GE_BUILD_NUMBER and is

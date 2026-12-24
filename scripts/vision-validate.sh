@@ -47,7 +47,7 @@
 # crop of the app window, which is where the default window sits
 # (GE_VISION_CROP=x0,y0,x1,y1 overrides). The content check runs on the crop.
 #
-# The device is THE one Apple Vision Pro simulator (~/dev/CLAUDE.md: never
+# The device is THE one Apple Vision Pro simulator (never
 # create one). If another session has it booted with an app in it, this
 # refuses and leaves it alone. On EXIT it is shut down only if THIS run booted
 # it. Launches are silent: SDL_AUDIODRIVER=dummy and a midas.ini with both
@@ -307,11 +307,18 @@ done
 # ---------------------------------------------------------------------------
 step "assert: SDL's window is on the scene, landscape, drawable = points x scale"
 grep -q '\[scene\] connected' "$DOCS/shell.log" || fail "no [scene] connected line — the SwiftUI host (GEHostViewController) never booted the shell"
-grep '\[scene\] grafted\|\[scene\] overlay' "$DOCS/shell.log" | head -3 | sed 's/^/  /'
+grep '\[scene\] overlay' "$DOCS/shell.log" | head -3 | sed 's/^/  /'
+# 1.1.0 (SDL3): the window is created on the scene, at 0,0 and at
+# the scene's own size. A graft would mean SDL made one without a scene; another
+# size would mean SDL3 asked visionOS to resize the player's window.
+grep -q '\[scene\] grafted' "$DOCS/shell.log" && fail "SDL's window had to be grafted onto the scene — SDL3 should have created it there (geAngleCreateWindow)" || true
+SDLWIN="$(sed -n 's/^projectmidas: SDL window \([0-9]*x[0-9]*\) pt at 0,0 on the window scene.*/\1/p' "$DOCS/engine.log" | head -1)"
+[ -n "$SDLWIN" ] || fail "no 'SDL window WxH pt at 0,0 on the window scene' line in engine.log"
+[ "$SDLWIN" = "$(bridge_retry state | awk -F= '$1=="points"{print $2}')" ] || fail "SDL's window was created at $SDLWIN pt, which is not the scene's size"
+echo "  SDL window created at $SDLWIN pt on the scene, no graft"
+grep -q 'ge: audio: SDL driver dummy' "$DOCS/engine.log" || fail "the audio driver is not SDL's dummy — this launch could make sound"
 grep -q '\[video\] drawable ' "$DOCS/shell.log" || fail "no [video] drawable line in shell.log"
-# Asserted on the LIVE numbers: SDL's xrOS virtual display makes the window
-# 1920x1080 first, the graft watch puts it to the scene's 1280x720, and the
-# drawable follows (the once-only line can read 3840x2160 at scale 3).
+# Asserted on the LIVE numbers.
 STATE="$(bridge_retry state)"
 echo "  live: points=$(get points) contents_scale=$(get contents_scale) drawable=$(get drawable)"
 python3 - "$(get points)" "$(get contents_scale)" "$(get drawable)" <<'PY' || fail "the drawable is not the window's points x contents_scale (or the window is not landscape)"

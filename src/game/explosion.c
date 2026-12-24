@@ -34,6 +34,7 @@ void videoRequestScreenshot(void);
    bridge (`settings set Debug.ImpactShot 1`) so it costs nothing at rest. */
 int geImpactShotWanted = 0;
 #endif
+#include "port_game.h"
 
 // bss
 //CODE.bss:8007A100
@@ -53,15 +54,25 @@ struct Smoke *g_SmokeBuffer;
  * Address 0x8007A144.
 */
 struct Explosion *g_ExplosionBuffer;
-#ifndef TARGET_N64
 s32 g_PortExplosionPastSix; /* 1 once this stage has had a seventh live explosion (log once) */
-#endif
+/* netplay kill details (proto 77, netkill.c): the item that set each explosion
+ * off - a weapon prop's weaponnum, 0xFD (NET_KILLWEP_BLAST) a world object or
+ * unknown; propExplode (no source prop) names its weapon in
+ * g_PortExplodeItemNext, which the next explosionCreate consumes */
+s32 g_PortExplodeItemNext = -1;
+static u8 s_PortExplosionItem[EXPLOSION_BUFFER_LEN];
 
 //CODE.bss:8007A148
 s32 max_particles;
 //CODE.bss:8007A14C
 // printf("Allocating %d bytes for debris data (%d bits)\n", DAT_83bd2af0 * 0xa4, DAT_83bd2af0);
 struct FlyingParticles *g_FlyingParticlesBuffer;
+/* Port: 0 only once an update pass found no live debris (unk00 > 0) and none
+ * spawned since; the update and render passes then skip the whole buffer scan
+ * (max_particles slots, mostly empty: ~2% of the game thread on Dam). Set by
+ * the only writers that make a slot live, explosionInitFlyingParticles, and
+ * by the buffer's (re)init (initexplosioncasing.c). */
+s32 g_PortFlyingParticlesLive = 1;
 
 /**
  * g_ScorchBuffer = mempAllocBytesInBank(0x6E0, MEMPOOL_STAGE);
@@ -78,6 +89,7 @@ struct Scorch *g_ScorchBuffer;
  * cannonically wallhitlist
 */
 struct BulletImpact *g_BulletImpactBuffer;
+s32 g_BulletImpactLen = 100;   /* BULLET_IMPACT_BUFFER_LEN on PC: the Bullet Holes Tweak */
 
 // data
 //D:80040170
@@ -174,6 +186,46 @@ s_explosiontype g_ExplosionTypes[] = {
 };
 #endif
 
+#include <stddef.h>
+#include "romdata_cdata.h"
+/* PORT: the cart's explosion types (2 carts: The Spy Who Loved Me's first
+ * type's sound, Tournament Edition's shrapnel counts and type 1). No pointer
+ * in s_explosiontype, so the cart's layout IS the host's: the field map is
+ * offsetof(), never typed. The table's address is where the code builds it
+ * (five lui/addiu pairs in explosion.c's functions, which must agree). Called
+ * from cartconst.c at every cart load (the global is snapshot-restored by a
+ * soft reset first). */
+void portExplosionTypesServe(void)
+{
+#define EXF(f) { (u16) offsetof(s_explosiontype, f), (u8) sizeof(((s_explosiontype *) 0)->f), (u16) offsetof(s_explosiontype, f) }
+    static const struct cdataField map[] = {
+        EXF(hrange), EXF(vrange), EXF(hchange), EXF(vchange), EXF(explosion_size), EXF(explosion_range), EXF(dmg_range),
+        EXF(duration), EXF(propagationrate), EXF(flareanimspeed), EXF(numshrapnelbits), EXF(shrapnel_size),
+        EXF(shrapnel_scatter_dist), EXF(shrapnel_hvel), EXF(shrapnel_vvel), EXF(smoketype), EXF(sndID), EXF(damage)
+    };
+#undef EXF
+    static const u32 sites[5][2] = {
+        { 0x7F09C25Cu, 0x7F09C264u }, { 0x7F09C870u, 0x7F09C890u }, { 0x7F09CA1Cu, 0x7F09CA30u },
+        { 0x7F09CF38u, 0x7F09CF3Cu }, { 0x7F09D6A8u, 0x7F09D6B0u },
+    };
+    u32 va = 0, a;
+    s32 i;
+
+    _Static_assert(sizeof(s_explosiontype) == 0x40, "s_explosiontype must keep the cart's 64-byte layout");
+    for (i = 0; i < 5; i++) {
+        int ok = 1;
+        a = romdataCodeLuiAddiu(sites[i][0], sites[i][1], &ok);
+        if (!ok || (i > 0 && a != va)) {
+            portConLogf("ge: romdata: cdata: explosion types: this cart's code does not build one table address - compiled table kept\n");
+            return;
+        }
+        va = a;
+    }
+    romdataCdataServe("explosion types (blast, shrapnel, sound, damage)", va, g_ExplosionTypes, sizeof(s_explosiontype),
+                      sizeof(s_explosiontype), (u32) (sizeof(g_ExplosionTypes) / sizeof(g_ExplosionTypes[0])), map,
+                      (u32) (sizeof(map) / sizeof(map[0])));
+}
+
 Gfx * g_ExplosionDisplayLists[] = {
     &globalDL_0x078,
     &globalDL_0x120,
@@ -244,15 +296,6 @@ Gfx *explosionRenderPart(struct ExplosionPart *arg0, Gfx *gdl, struct coord3d *c
 
 /*** *************************************************************************************************************/
 
-#ifndef TARGET_N64
-/* PORT: mark a run of translucent triangles whose submission order is their
- * layering, so the renderer's depth sort (G_DXLU_GROUP_EXT, gfx_pc.cpp) keeps
- * it intact. Mode 1 sorts the group as one unit at its mean depth; mode 2 draws
- * it after the rest of the sorted set. */
-#define PORT_DXLU_GROUP(gdl, mode) do { (gdl)->words.w0 = (u32) 0x49 << 24 /* G_DXLU_GROUP_EXT */; (gdl)->words.w1 = (mode); (gdl)++; } while (0)
-#else
-#define PORT_DXLU_GROUP(gdl, mode) do { } while (0)
-#endif
 
 /**
  * Named same as Perfect Dark.
@@ -271,9 +314,23 @@ explosionCreate(PropRecord *arg0, struct coord3d *target_pos, StandTile *target_
     f32 sp38;
     s32 var_v0;
     PropRecord *sp30;
+    u8 item;
 
     sp44 = &g_ExplosionTypes[explosion_type];
     sp40 = NULL;
+    {
+        const s32 pending = g_PortExplodeItemNext;
+
+        g_PortExplodeItemNext = -1;
+        if (arg0 != NULL && arg0->type == PROP_TYPE_WEAPON && arg0->weapon != NULL)
+        {
+            item = (u8) arg0->weapon->weaponnum;
+        }
+        else
+        {
+            item = (arg0 == NULL && pending >= 0) ? (u8) pending : 0xFD;
+        }
+    }
 
 #if defined(VERSION_US)
     if ((explosion_type != 0x10) && (explosion_type != 1))
@@ -282,11 +339,7 @@ explosionCreate(PropRecord *arg0, struct coord3d *target_pos, StandTile *target_
     }
 #endif
 
-#ifdef TARGET_N64
-    for (var_v0 = 0; var_v0 < EXPLOSION_BUFFER_LEN; var_v0++)
-#else
     for (var_v0 = 0; var_v0 < portExplosionCap(); var_v0++) /* explosion.h: 100, or Rare's 6 */
-#endif
     {
         if (g_ExplosionBuffer[var_v0].prop == NULL)
         {
@@ -294,11 +347,8 @@ explosionCreate(PropRecord *arg0, struct coord3d *target_pos, StandTile *target_
             break;
         }
     }
-#ifndef TARGET_N64
     { /* log once per stage when a seventh explosion lands, one the original
        * six-explosion cap would have dropped (Unlimited Explosions) */
-        extern s32 g_PortExplosionPastSix;
-        extern int printf(const char *, ...);
 
         if (sp40 != NULL && var_v0 >= EXPLOSION_BUFFER_LEN_VANILLA && !g_PortExplosionPastSix)
         {
@@ -306,7 +356,6 @@ explosionCreate(PropRecord *arg0, struct coord3d *target_pos, StandTile *target_
             printf("ge: explosions: slot %d in use - more than the N64's 6 at once (Unlimited Explosions)\n", (int) var_v0);
         }
     }
-#endif
 
     if (sp40 != NULL)
     {
@@ -358,6 +407,7 @@ explosionCreate(PropRecord *arg0, struct coord3d *target_pos, StandTile *target_
             sp40->prop = sp30;
             sp40->source = arg0;
             sp40->player = (s8) player;
+            s_PortExplosionItem[sp40 - g_ExplosionBuffer] = item;
 
             if (arg4 != 0)
             {
@@ -396,7 +446,7 @@ explosionCreate(PropRecord *arg0, struct coord3d *target_pos, StandTile *target_
                 explosionInitFlyingParticles(target_pos, sp44->shrapnel_scatter_dist, sp44->shrapnel_hvel, sp44->shrapnel_vvel, sp44->shrapnel_size);
             }
 
-            if (getPlayerCount() >= 2)
+            if (portRegimeCount() >= 2)
             {
                 for (var_v0 = 0; var_v0 < SMOKE_BUFFER_LEN; var_v0++)
                 {
@@ -673,7 +723,7 @@ void explosionInflictDamage(PropRecord *arg0, f32 horiz_range, f32 vert_range)
                             sp90 = get_cur_playernum();
                             set_cur_player(getPlayerPointerIndex(temp_s0));
 
-                            if (getPlayerCount() == 1)
+                            if (portRegimeCount() == 1 || portCoopActive())   /* Co-Op: the difficulty's blast damage */
                             {
                                 minfrac *= g_SpExplosionDamageMult;
                             }
@@ -683,7 +733,11 @@ void explosionInflictDamage(PropRecord *arg0, f32 horiz_range, f32 vert_range)
                                 minfrac *= 2.0f;
                             }
 
-                            record_damage_kills(minfrac, xdist, zdist, (s32) temp_s2->player, 1);
+                            /* Co-Op: a blast hurts whoever it reaches. Its owner id
+                             * cannot say "teammate" - the level's own bombs pass 0,
+                             * a barrel a guard shoots carries the guard's target - so
+                             * it goes in as no one's (record_damage_kills' -1) */
+                            record_damage_kills(minfrac, xdist, zdist, portCoopActive() ? -1 : (s32) temp_s2->player, 1);
                             set_cur_player(sp90);
                         }
                     }
@@ -1068,7 +1122,6 @@ Gfx *explosionRenderPart(struct ExplosionPart *arg0, Gfx *gdl, struct coord3d *c
     sp68.f[1] = sp9C->m[1][1] * sp50;
     sp68.f[2] = sp9C->m[1][2] * sp50;
 
-#ifndef TARGET_N64
     { /* Store sprite corners in tenth units under a 0.1 scale matrix (as the
        * smoke already does), since whole-unit s16 corners made sprites visibly
        * hop as the camera moved. The matrix is pushed and popped so the
@@ -1149,7 +1202,6 @@ Gfx *explosionRenderPart(struct ExplosionPart *arg0, Gfx *gdl, struct coord3d *c
             return gdl;
         }
     }
-#endif
 
     vertices[0].v.ob[0] = (sp4c - sp8C.f[0] - sp68.f[0]) * get_room_data_float1() - coord->f[0];
 	vertices[0].v.ob[1] = (sp48 - sp8C.f[1] - sp68.f[1]) * get_room_data_float1() - coord->f[1];
@@ -1215,13 +1267,10 @@ Gfx *explosionSmokeRenderPart(struct Smoke *smoke, struct SmokePart *smoke_part,
     f32 sp50;
     f32 sp4C;
 
-#ifndef TARGET_N64
     /* Smoke puffs only step once per 60Hz field, so at higher tick rates draw
      * each puff `phase` of the way towards its next step to avoid jerky motion.
      * This is render-only (simulation, RNG and demos are untouched) and is off
      * at tickhz 60 or with GE_NOSMOOTH=1. */
-    extern s32 portSmoothOn(void);       /* frametiming.c */
-    extern f32 portTickFieldPhase(void);
     f32 ph = 0.0f;
     f32 p_size, p_rot, p_alpha, p_count, p_off1, p_off2, p_y;
 
@@ -1242,9 +1291,6 @@ Gfx *explosionSmokeRenderPart(struct Smoke *smoke, struct SmokePart *smoke_part,
     }
     { /* GE_SMOKEDBG=1 (diagnostic): log one puff's simulated height, phase
        * and drawn height per call, to see the motion the player sees */
-        extern char *getenv(const char *);
-        extern int printf(const char *, ...);
-        extern s32 g_GlobalTimer;
         static s32 dbg = -1;
         static struct SmokePart *track;
         static s32 lines;
@@ -1261,15 +1307,6 @@ Gfx *explosionSmokeRenderPart(struct Smoke *smoke, struct SmokePart *smoke_part,
             }
         }
     }
-#else
-#define p_size  smoke_part->size
-#define p_rot   smoke_part->rot
-#define p_alpha smoke_part->alpha
-#define p_count smoke_part->count
-#define p_off1  smoke_part->offset1
-#define p_off2  smoke_part->offset2
-#define p_y     smoke_part->pos.f[1]
-#endif
 
     spC0 = g_SmokeRenderPartDefaultVertex;
 
@@ -1298,15 +1335,6 @@ Gfx *explosionSmokeRenderPart(struct Smoke *smoke, struct SmokePart *smoke_part,
     sp80 = smoke_part->pos.f[0] + (sinf(p_off1) * 7.0f);
     sp7C = p_y;
     sp78 = smoke_part->pos.f[2] + (sinf(p_off2) * 7.0f);
-#ifdef TARGET_N64
-#undef p_size
-#undef p_rot
-#undef p_alpha
-#undef p_count
-#undef p_off1
-#undef p_off2
-#undef p_y
-#endif
 
     sp6C = sp80 - sp70->f[0];
     sp68 = sp7C - sp70->f[1];
@@ -1405,7 +1433,6 @@ Gfx *explosionSmokeRenderPart(struct Smoke *smoke, struct SmokePart *smoke_part,
     vertices[3].v.cn[2] = g_SmokeTypes[smoke->smoke_type].b;
     vertices[3].v.cn[3] = sp77;
 
-#ifndef TARGET_N64
     { /* Rewrite the smoke corners at x100 under one more 0.1 matrix, because
        * x10 s16 steps are still coarse enough on small-scale levels like Train
        * to make rising puffs hop. Matrix is pushed/popped; a puff whose corners
@@ -1455,7 +1482,6 @@ Gfx *explosionSmokeRenderPart(struct Smoke *smoke, struct SmokePart *smoke_part,
             return gdl;
         }
     }
-#endif
 
     gSPVertex(gdl++, osVirtualToPhysical(vertices), 4, 0);
 
@@ -1474,7 +1500,7 @@ void explosionCreateSmoke(coord3d *pos, StandTile *stan, s16 smoke_type, u8 *roo
     PropRecord *prop;
 
     smoke = NULL;
-    player_count = getPlayerCount();
+    player_count = portRegimeCount();
 
     for (i = 0; i < 20; i++)
     {
@@ -1826,6 +1852,7 @@ void explosionInitFlyingParticles(coord3d *spawnpos, f32 spawn_rand_scale, f32 s
     rand3 = (2.0f * (((f32) randomGetNext()) * (1.0f / (f32)UINT_MAX))) - 1.0f;
 
     g_FlyingParticlesBuffer[g_NumParticleEntries].unk00 = 1;
+    g_PortFlyingParticlesLive = 1;
 
     g_FlyingParticlesBuffer[g_NumParticleEntries].position.f[0] = spawnpos->f[0] + (spawn_rand_scale * rand1);
     g_FlyingParticlesBuffer[g_NumParticleEntries].position.f[1] = spawnpos->f[1] + (spawn_rand_scale * rand2);
@@ -1944,6 +1971,13 @@ void explosionUpdateFlyingParticles(void)
     }
 
 
+    s32 live = 0;
+
+    if (!g_PortFlyingParticlesLive)
+    {
+        return;
+    }
+
     for (i = 0; i < max_particles; i++)
     {
         if (g_FlyingParticlesBuffer[i].unk00 > 0)
@@ -1980,8 +2014,10 @@ void explosionUpdateFlyingParticles(void)
             {
                 g_FlyingParticlesBuffer[i].unk00 = 0;
             }
+            live |= (g_FlyingParticlesBuffer[i].unk00 > 0);
         }
     }
+    g_PortFlyingParticlesLive = live;
 }
 
 
@@ -1996,14 +2032,11 @@ Gfx *explosionRenderFlyingParticles(Gfx *gdl)
     s32 i;
     Mtx *temp_v0_2;
     struct FlyingParticles *particles;
-#ifndef TARGET_N64
     /* Debris steps once per 60Hz field; at higher tick rates draw each piece
      * `phase` of the way to its next step (render only). */
-    extern f32 portRenderFieldPhase(void); /* frametiming.c */
     f32 ph = portRenderFieldPhase();
     struct coord3d drawpos;
     struct coord3d drawrot;
-#endif
 
     gSPClearGeometryMode(gdl++, G_CULL_BOTH);
     gSPSegment(gdl++, SPSEGMENT_GETITLE, osVirtualToPhysical((void*)pGlobalimagetable));
@@ -2012,7 +2045,8 @@ Gfx *explosionRenderFlyingParticles(Gfx *gdl)
 
     PORT_DXLU_GROUP(gdl, 2);
 
-    for (i = 0; i < max_particles; i++)
+    /* no live debris: the scan below would find nothing */
+    for (i = 0; i < (g_PortFlyingParticlesLive ? max_particles : 0); i++)
     {
         // HACK: regalloc has instructions backwards.
 #ifdef PORT
@@ -2024,7 +2058,6 @@ Gfx *explosionRenderFlyingParticles(Gfx *gdl)
 
         if (particles->unk00 > 0)
         {
-#ifndef TARGET_N64
             drawpos.f[0] = particles->position.f[0] + particles->position_drift.f[0] * ph;
             drawpos.f[1] = particles->position.f[1] + particles->position_drift.f[1] * ph;
             drawpos.f[2] = particles->position.f[2] + particles->position_drift.f[2] * ph;
@@ -2032,9 +2065,6 @@ Gfx *explosionRenderFlyingParticles(Gfx *gdl)
             drawrot.f[1] = particles->rotation.f[1] + particles->rotation_drift.f[1] * ph;
             drawrot.f[2] = particles->rotation.f[2] + particles->rotation_drift.f[2] * ph;
             matrix_4x4_set_position_and_rotation_around_xyz(&drawpos, &drawrot, &sp80);
-#else
-            matrix_4x4_set_position_and_rotation_around_xyz(&particles->position, &particles->rotation, &sp80);
-#endif
             matrix_4x4_multiply_homogeneous_in_place(camGetWorldToScreenMtxf(), &sp80);
 
             if ((sp80.m[3][0] < 20000.0f)
@@ -2082,7 +2112,7 @@ void explosionScorchTick(struct coord3d *pos, f32 explosion_size, s16 room)
 
     temp_s0 = getRoomPositionByIndex((s32) room);
 
-    if (getPlayerCount() < 2)
+    if (portRegimeCount() < 2)
     {
         if (explosion_size > 200.0f)
         {
@@ -2175,7 +2205,7 @@ Gfx *explosionRenderScorchBuffer(Gfx *arg0)
     s32 i;
     s32 phi_s3 = -1;
 
-    if (getPlayerCount() >= 2)
+    if (portRegimeCount() >= 2)
     {
         return arg0;
     }
@@ -2316,17 +2346,13 @@ void explosionCreateBulletImpact(struct coord3d *pos, struct coord3d *arg1, s16 
     u8 var_s0;
     u8 sp62;
     u8 sp61;
-#ifndef TARGET_N64
     s16 pass_type;
-#endif
 
     spE0 = g_BulletImpactDefaultVertex;
 
-#ifndef TARGET_N64
     /* PORT: paintball swaps the image but keeps the surface's own draw pass,
      * so a splat on glass draws after the glass like the crack it replaces. */
     pass_type = impact_type;
-#endif
 
     if (cheatIsActive(CHEAT_PAINTBALL))
     {
@@ -2416,11 +2442,7 @@ void explosionCreateBulletImpact(struct coord3d *pos, struct coord3d *arg1, s16 
         sp9C /= sp88;
         sp98 /= temp_f6;
 
-#ifndef TARGET_N64
         if ((g_ImpactTypes[pass_type].unk2 < 2) && (g_ImpactTypes[pass_type].unk1 == 2))
-#else
-        if ((sp50->unk2 < 2) && (sp50->unk1 == 2))
-#endif
         {
             temp_s0->state |= PROPSTATE_2;
         }
@@ -2444,9 +2466,7 @@ void explosionCreateBulletImpact(struct coord3d *pos, struct coord3d *arg1, s16 
     g_BulletImpactBuffer[g_NumImpactEntries].room_clear_flag = room_clear_flag;
     g_BulletImpactBuffer[g_NumImpactEntries].room = room;
     g_BulletImpactBuffer[g_NumImpactEntries].impact_type = impact_type;
-#ifndef TARGET_N64
     g_BulletImpactBuffer[g_NumImpactEntries].unk4E = pass_type;
-#endif
 
     g_BulletImpactBuffer[g_NumImpactEntries].vertex_list[0] = spE0;
     g_BulletImpactBuffer[g_NumImpactEntries].vertex_list[1] = spE0;
@@ -2628,13 +2648,9 @@ Gfx *explosionRenderBulletImpactOnProp(Gfx *gdl, PropRecord *arg1, s32 arg2)
                 if (arg1 || getROOMID_isRendered(g_BulletImpactBuffer[i].room))
                 {
                     impact_type = g_BulletImpactBuffer[i].impact_type;
-#ifndef TARGET_N64
                     /* PORT: the pass and depth mode follow the hit surface's type
                      * (unk4E), the image follows impact_type (see the create). */
                     pass_type = g_BulletImpactBuffer[i].unk4E;
-#else
-                    pass_type = impact_type;
-#endif
 
                     if (arg2)
                     {
@@ -2699,5 +2715,6 @@ Gfx * explosionCallRenderBulletImpactOnProp(Gfx *arg0)
 {
     return explosionRenderBulletImpactOnProp(arg0, NULL, 0);
 }
+
 
 

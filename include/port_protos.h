@@ -52,8 +52,8 @@ struct StanPrefixRecord;
 struct tex;
 struct texpool;
 
-/* src/game/vtxstore.c (PORT arm; also declared in game/vtxstore.h) */
-void *vtxstore_allocate(s32 arg0, s32 type, void *arg2, s32 arg3);
+/* src/game/vtxstore.c (upstream 1.1.0's types; also declared in game/vtxstore.h) */
+Vertex *vtxstore_allocate(s32 arg0, s32 type, uintptr_t arg2, s32 arg3);
 
 /* src/game/bg.c: called from bgQueue* before its definition. EU drops the
  * value parameter and returns void (bg.c:343 declares that form). */

@@ -20,7 +20,7 @@
  * ambient + sum of max(0, n . dir) * colour, clamped (gfx_sp_vertex). Saving
  * and restoring keeps every other lit draw (the glass shards, the shiny guns'
  * envmap light) exactly as before. */
-#define G_CHRLIGHT_EXT 0x4f
+#include "port_dlops.h" /* G_CHRLIGHT_EXT */
 
 typedef struct GfxChrLight {
     unsigned char on;          /* Video.LitCharacters as the vertices hold it */

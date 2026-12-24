@@ -4,11 +4,10 @@
 #endif
 #include "mema.h"
 #include "deb.h"
+#include "port_game.h"
 
-#ifndef TARGET_N64
 #include <stdio.h>  /* GE_ROOM_AUDIT heap validation (see bg.c) */
 #include <stdlib.h>
-#endif
 
 /**
  * mema - memory (ad hoc) allocation system.
@@ -182,12 +181,10 @@ memaspace *memaSearch(struct memaheap *heap)
     return best;
 }
 
-#ifndef TARGET_N64
 /* GE_ROOM_AUDIT (shared with bg.c): check each free against the free-space list
  * before recording it. A free outside the heap or overlapping already-free
  * space (double free / wrong size) would silently give two owners the same
  * bytes. */
-extern s32 portRoomAuditEnabled(void);
 
 static void memaAuditFree(s32 addr, s32 size)
 {
@@ -219,13 +216,10 @@ static void memaAuditFree(s32 addr, s32 size)
     }
     fflush(stderr);
 }
-#endif /* !TARGET_N64 */
 
 void _memaFree(s32 addr, s32 size)
 {
-#ifndef TARGET_N64
     memaAuditFree(addr, size);
-#endif
     // Choose an index in the spaces array which we'll mark a space as free,
 	// based on how far into the heap the allocation is. This is a rough
 	// estimate and doesn't need to be any particular index, but the defrag
@@ -286,16 +280,13 @@ void memaReset(void *heapaddr, u32 heapsize)
 	g_MemoryAllocations.spaces[0].addr = g_MemaHeapStart = (uintptr_t) heapaddr;
 	g_MemoryAllocations.spaces[0].size = g_MemaHeapSize = heapsize;
 
-#ifndef TARGET_N64
     {
-        extern void portRoomAuditOnHeapReset(void);
         if (portRoomAuditEnabled()) {
             fprintf(stderr, "roomaudit: mema reset %08x +%06x\n", g_MemaHeapStart, g_MemaHeapSize);
             fflush(stderr);
         }
         portRoomAuditOnHeapReset(); /* all shadows are stale now */
     }
-#endif
 }
 
 void memaSingleDefragPass(void)
@@ -360,12 +351,10 @@ void *memaAlloc(u32 amount) {
             }
 
             if (curr->addr == 0xffffffff) {
-#ifndef TARGET_N64
                 if (portRoomAuditEnabled()) {
                     fprintf(stderr, "roomaudit: *** MEMA ALLOC FAILED +%06x\n", amount);
                     fflush(stderr);
                 }
-#endif
                 return NULL;
             }
         }
@@ -381,18 +370,19 @@ void *memaAlloc(u32 amount) {
         best->addr = 0;
     }
 
-#ifndef TARGET_N64
     if (portRoomAuditEnabled()) {
         fprintf(stderr, "roomaudit: mema alloc %08x +%06x\n", addr, amount);
         fflush(stderr);
     }
-#endif
 
 #ifdef PORT
     /* mema's free list stores 32-bit GUEST addresses (memaReset seeds it with
      * the memp-allocated heap, inside the guest window); rebuild the host
-     * pointer. docs/pointer-contract.md (donor mema.c). */
-    return GUEST_PTR(addr);
+     * pointer. docs/pointer-contract.md (donor mema.c).
+     * A 0-byte request can be served from an empty slot, addr 0: that must stay
+     * NULL as on the N64. As the window base it passed delete_room_data's NULL
+     * test, and freeing it cleared a word far below g_MemoryAllocations. */
+    return addr != 0 ? GUEST_PTR(addr) : NULL;
 #else
     return (void*)addr;
 #endif

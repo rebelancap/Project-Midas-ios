@@ -56,9 +56,9 @@ extern unsigned char r6_abs_seg[];
 /* ---- the inflaters ------------------------------------------------------- */
 struct huft;
 extern u32 decompressdata(u8 *src, u8 *dst, struct huft *h);      /* rzdecomp.c */
-extern uintptr_t rzipGetSomething(void);                            /* rzdecomp.c */
+extern u8 *rzipGetSomething(void);                                  /* rzdecomp.c */
 extern u32 midas_decompressdata(u8 *src, u8 *dst, struct huft *h); /* src/game/decompress.c */
-extern uintptr_t midas_rzipGetSomething(void);
+extern u8 *midas_rzipGetSomething(void);
 
 /* one fixed call site for the warn-once-per-caller check */
 static __attribute__((noinline)) u32 r6_v2p(void *p)
@@ -216,7 +216,7 @@ int main(int argc, char **argv)
         deflateEnd(&zs);
         n1 = decompressdata(comp, out1, NULL);
         CHECK(n1 == sizeof(plain) && memeq(out1, plain, n1), "synthetic 1172 stream: %u -> %u bytes, round trip exact", clen, n1);
-        CHECK(rzipGetSomething() == (uintptr_t) (comp + 2 + clen), "rzipGetSomething = just past the stream (full pointer)");
+        CHECK((uintptr_t) rzipGetSomething() == (uintptr_t) (comp + 2 + clen), "rzipGetSomething = just past the stream (full pointer)");
         n2 = midas_decompressdata(comp, out2, NULL);
         CHECK(n2 == n1 && memeq(out1, out2, n1), "Midas's inflater agrees (%u bytes)", n2);
 
@@ -236,8 +236,8 @@ int main(int argc, char **argv)
                 CHECK(n1 == 0x3C550u /* romdata.c ROMDATA_CDATA_SIZE */,
                       "cart cdata @0x21990: rzdecomp inflates %u bytes (0x%X, the stock size)", n1, n1);
                 CHECK(n1 == n2 && memeq(cbuf1, cbuf2, n1), "byte-identical to Midas's inflater");
-                CHECK(rzipGetSomething() - (uintptr_t) cart == midas_rzipGetSomething() - (uintptr_t) cart,
-                      "end-of-stream cursor agrees: cart+0x%lX", (unsigned long) (rzipGetSomething() - (uintptr_t) cart));
+                CHECK((uintptr_t) rzipGetSomething() - (uintptr_t) cart == (uintptr_t) midas_rzipGetSomething() - (uintptr_t) cart,
+                      "end-of-stream cursor agrees: cart+0x%lX", (unsigned long) ((uintptr_t) rzipGetSomething() - (uintptr_t) cart));
             } else {
                 printf("  skip cart check: %s is not a z64 GoldenEye image (read %zu)\n", argv[1], got);
             }

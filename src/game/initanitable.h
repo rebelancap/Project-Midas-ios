@@ -38,7 +38,6 @@ extern s32 animation_table_ptrs1[];
  * D32/D33: s32 offsets (N64 layout — 4-byte elements on both targets);
  * cast to ModelAnimation * at the use sites.
 */
-#ifdef PORT
 extern s32 animation_table_ptrs2[];
 
 /*
@@ -51,12 +50,8 @@ extern s32 animation_table_ptrs2[];
  * `1` is a sentinel (see chrGetAnimationRelated) and must be compared as an
  * integer, not through this macro. docs/pointer-contract.md
  */
-#ifdef PORT
 #include "guestmem.h"
 #define ANIMTAB(x)  ((ModelAnimation *)GUEST_FIX(x))
-#else
-#define ANIMTAB(x)  ((ModelAnimation *)(x))
-#endif
 
 /*
  * The `(s32)&ANIM_DATA_x + (s32)&ptr_animation_table->data` ADDITIVE idiom.
@@ -67,8 +62,5 @@ extern s32 animation_table_ptrs2[];
  */
 #define ANIM_DATA_PTR(sym) \
     ((ModelAnimation *)&ptr_animation_table->data[(s32)&(sym)])
-#else
-extern struct ModelAnimation * animation_table_ptrs2[];
-#endif
 
 #endif

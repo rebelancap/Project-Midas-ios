@@ -14,6 +14,10 @@
     {"file": "src/game/image.c", "match": "portRootFopen", "verdict": "SAFE",
      "why": "declared void *, defined FILE *: both pointers"},
     {"file": "src/game/sky.c", "match": "ge_sky_push", "verdict": "SAFE",
-     "why": "uint32_t is unsigned int on every host"}
-  ]
+     "why": "uint32_t is unsigned int on every host"},
+    {"file": "port/src/cartconst.c", "match": "getPropForHeldItem", "verdict": "SAFE", "why": "an enum returned and read as int: same register, same width (1.1.0)"},
+    {"file": "port/src/crash_report.c", "match": "lvlGetSelectedDifficulty", "verdict": "SAFE", "why": "an enum returned and read as int: same register, same width (1.1.0)"},
+    {"file": "src/game/file.c", "match": "get_status_of_objective", "verdict": "SAFE", "why": "an enum returned and read as int: same register, same width (1.1.0)"},
+    {"file": "src/game/objective_status.c", "match": "bossGetStageNum", "verdict": "SAFE", "why": "an enum returned and read as int: same register, same width (1.1.0)"}
+ ]
 }

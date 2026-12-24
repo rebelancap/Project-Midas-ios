@@ -411,5 +411,10 @@ s32 tokenReadIo(void);
 /* src/vi.c */
 void viDebugRemoved(void);
 
+/* C library calls of upstream 1.1.0 in game files that include no <stdio.h>
+ * (cheat.c, chrprop.c, cartconst.c); the SDK's own signatures */
+int snprintf(char *, size_t, const char *, ...);
+int sscanf(const char *, const char *, ...);
+
 #endif /* PORT && !__cplusplus */
 #endif /* _PORT_PROTOS_BASE_H_ */

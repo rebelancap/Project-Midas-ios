@@ -238,11 +238,9 @@ typedef struct OSTimer_s {
  * Structure for controllers
  */
 
-#ifndef TARGET_N64
 /* MinGW defines errno as the macro (*_errno()); GE's field name predates
  * that. The port never uses libc errno by name after this header. */
 #undef errno
-#endif
 
 typedef struct {
 	u16     type;                   /* Controller Type */
@@ -265,7 +263,7 @@ typedef struct {
 	u8	errno;
 } OSContRamIo;
 
-#if !defined(TARGET_N64) && defined(__GLIBC__) && defined(__cplusplus)
+#if defined(__GLIBC__) && defined(__cplusplus)
 /* Restore the glibc errno macro for hosted C++ TUs (libstdc++'s
  * atomic_wait uses it; the undef above only exists so the struct fields
  * can be DECLARED). The only C++ TUs are fast3d, which never touch the
@@ -862,13 +860,7 @@ extern void		osSetTLBASID(s32);
 extern u32		 osVirtualToPhysical(void *);
 extern void *		 osPhysicalToVirtual(u32);
 
-#ifdef TARGET_N64
-#define	OS_K0_TO_PHYSICAL(x)	(u32)(((char *)(x)-0x80000000))
-#define	OS_K1_TO_PHYSICAL(x)	(u32)(((char *)(x)-0xa0000000))
-
-#define	OS_PHYSICAL_TO_K0(x)	(void *)(((u32)(x)+0x80000000))
-#define	OS_PHYSICAL_TO_K1(x)	(void *)(((u32)(x)+0xa0000000))
-#elif defined(PLATFORM_64BIT)
+#if   defined(PLATFORM_64BIT)
 /* 64-bit hosts (macOS/iOS arm64; docs/port-ios/09-round6-shim.md): identities
  * over uintptr_t, so the LIVE pointer goes into the GBI word / u32-free
  * consumer (pointer-contract rule 4: put the live pointer in). The u32 forms
@@ -1023,7 +1015,7 @@ extern void		osAckRamromWrite(void);
 
 /* byte string operations */
 
-#if (defined(PORT) && !defined(_WIN32)) || (defined(__GLIBC__) && !defined(TARGET_N64))
+#if (defined(PORT) && !defined(_WIN32)) || defined(__GLIBC__)
 /* On the Linux/macOS port these resolve to the host libc; glibc <strings.h>
  * declares them with size_t sizes, which conflict with the N64 `int`
  * prototypes below (GCC 14 hard error). Use the host declarations. */

@@ -124,30 +124,20 @@ void alSynNew(ALSynth *drvr, ALSynConfig *c)
     /*
      * build the parameter update list
      */
-#ifdef PLATFORM_64BIT
-    /* PORT (64-bit, round 8c): the N64 code type-puns these slots as every
-     * AL*Param struct. With 8-byte pointers ALStartParamAlt (next + wave) is
-     * 40 bytes against ALParam's 32, so each start-voice update overran into
-     * the neighbouring slot and corrupted the free list (alResampleParam
-     * SIGSEGV on the first busy music frame). Size each slot for the largest
-     * param struct, keeping the N64 invariant that every type fits one slot.
-     * Donor GoldenEye-Decomp-ios synthesizer.c (D54). */
-    params = alHeapAlloc(hp, c->maxUpdates, sizeof(ALStartParamAlt));
-    drvr->paramList = 0;
-    for (i = 0; i < c->maxUpdates; i++) {
-        paramPtr = (ALParam *)((u8 *)params + i * sizeof(ALStartParamAlt));
-        paramPtr->next = drvr->paramList;
-        drvr->paramList = paramPtr;
+    /* PORT: every update type must fit a pool slot. Rare padded ALParam to the
+     * 28 bytes of ALStartParamAlt, but with 8-byte pointers the latter is 40
+     * and ALParam 32, so size the slots for the widest. */
+    {
+        size_t stride = sizeof(ALStartParamAlt) > sizeof(ALParam) ? sizeof(ALStartParamAlt) : sizeof(ALParam);
+        u8 *pool = alHeapAlloc(hp, c->maxUpdates, (s32) stride);
+        params = (ALParam *) pool;
+        drvr->paramList = 0;
+        for (i = 0; i < c->maxUpdates; i++) {
+            paramPtr = (ALParam *) (pool + (size_t) i * stride);
+            paramPtr->next = drvr->paramList;
+            drvr->paramList = paramPtr;
+        }
     }
-#else
-    params = alHeapAlloc(hp, c->maxUpdates, sizeof(ALParam));
-    drvr->paramList = 0;
-    for (i = 0; i < c->maxUpdates; i++) {
-        paramPtr= &params[i];
-        paramPtr->next = drvr->paramList;
-        drvr->paramList = paramPtr;
-    }
-#endif
 #line 134 /* PORT: keep the x86 __LINE__ of the assert below (x86 pp gate) */
     
     drvr->heap = hp;

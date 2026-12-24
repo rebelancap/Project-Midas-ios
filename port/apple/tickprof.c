@@ -13,7 +13,7 @@
  *              (tickhz != 60) it is the game tick + display-list build only.
  *   frame_cpu  the presenting thread's CPU between consecutive frames
  *              (gfx_start_frame). Render thread ON: the renderer per frame.
- *   render     gfx_start_frame -> the present wait (gfx_sdl2.cpp
+ *   render     gfx_start_frame -> the present wait (gfx_sdl3.cpp
  *              swap_buffers_begin), wall: the interpreter + GL submission.
  *
  * Off unless asked: GE_TICKPROF=1 (any build: prints `ge: tickprof:` once a

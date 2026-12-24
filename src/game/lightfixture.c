@@ -59,6 +59,7 @@
  */
 
 #include <ultra64.h>
+#include "port_util.h" /* portEnv*: cached environment switches */
 #include "lightfixture.h"
 #include "bg.h"
 #include "glass.h"
@@ -66,6 +67,7 @@
 #include <assets/image_externs.h>
 #include <PR/gbi.h>
 #include <gbi_extension.h>
+#include "port_game.h"
 
 #define LIGHTFIXTURE_TABLE_MAX 200
 #define DARKENED_LIGHT_TABLE_MAX 1024
@@ -96,7 +98,6 @@ void beanStageLightTablesReset(void);
 
 
 
-#ifndef TARGET_N64
 /* ==================== GE_LIGHTDBG (set GE_LIGHTDBG=1) ====================
  * Diagnostic for shot lights going fully transparent: logs each fixture entry
  * as it opens (room, DL run, preceding render state, first tri's colours and
@@ -116,8 +117,7 @@ Vtx *lightFindVertexBaseForTri(Gfx *gfx, s32 room_index);
 static int lightDbgOn(void)
 {
     static int on = -1;
-    if (on < 0) on = getenv("GE_LIGHTDBG") != NULL;
-    return on;
+    return portEnvSet("GE_LIGHTDBG", &on);
 }
 
 static void lightDbgDumpEntry(s32 slot)
@@ -194,7 +194,8 @@ static void lightDbgDumpEntry(s32 slot)
                 vb[i3].v.ob[0] * sc + org.x, vb[i3].v.ob[1] * sc + org.y, vb[i3].v.ob[2] * sc + org.z);
     }
 }
-#endif
+
+static s8 s_CartLight[11];   /* lightIsCartLight */
 
 void lightFixtureInitTables(void)
 {
@@ -214,6 +215,7 @@ void lightFixtureInitTables(void)
 #ifdef PORT
     beanStageLightTablesReset();
 #endif
+    memset(s_CartLight, 0, sizeof(s_CartLight));
 }
 
 
@@ -250,9 +252,7 @@ void lightFixtureEntryEnd(Gfx *DL)
     if (current_light_fixture_slot != LIGHTFIXTURE_TABLE_MAX)
     {
         light_fixture_table[current_light_fixture_slot].ptr_end_pertinent_DL = DL;
-#ifndef TARGET_N64
         if (lightDbgOn()) lightDbgDumpEntry(current_light_fixture_slot);
-#endif
     }
 
 #ifdef PORT
@@ -344,6 +344,42 @@ void lightFixtureEntryEnd(Gfx *DL)
 }
 
 
+/* LIGHTS A CART ADDED (tester 2026-12-16: "The custom images for various maps, such as TWINE64,
+ * acting as light types"): Tournament Edition's, by number AND by their bytes - another mod has
+ * other pictures on these numbers. Read when adding one: GE_LIGHTDBG=1 prints the bytes' hash. */
+static const struct { s16 num; u32 hash; } kCartLights[] = {
+    { 0x0A94, 0xF3D30531u }, { 0x0ADC, 0x28A73B30u }, { 0x0AE3, 0x3D218B3Du }, { 0x0B07, 0xCCBDCF5Fu },
+    { 0x0B59, 0x6A4D099Bu }, { 0x0B6A, 0x808FC2A3u }, { 0x0B84, 0xF99516FAu }, { 0x0B9E, 0xA965C527u },
+    { 0x0BFC, 0xE1E8C975u }, { 0x0C41, 0x0116146Fu }, { 0x0D01, 0x55B66702u },
+};
+#define CART_LIGHTS ((s32) (sizeof(kCartLights) / sizeof(kCartLights[0])))
+/* (s_CartLight, above: this stage's answers, 0 not asked, 1 yes, -1 no - a stage change may change the cart) */
+
+static s32 lightIsCartLight(s32 imageID)
+{
+    extern u32 portTexRomHash(s32 texnum);   /* image.c */
+    s32 i;
+
+    for (i = 0; i < CART_LIGHTS; i++)
+    {
+        if (kCartLights[i].num == imageID)
+        {
+            if (s_CartLight[i] == 0)
+            {
+                const u32 hash = portTexRomHash(imageID);
+
+                s_CartLight[i] = (hash != 0 && hash == kCartLights[i].hash) ? 1 : -1;
+                if (lightDbgOn())
+                {
+                    fprintf(stderr, "lightdbg: cart light %04X hash %08X %s\n", (unsigned) imageID, (unsigned) hash, (s_CartLight[i] > 0) ? "yes" : "no");
+                }
+            }
+            return s_CartLight[i] > 0;
+        }
+    }
+    return 0;
+}
+
 bool check_if_imageID_is_light(s32 imageID)
 {
     if ((imageID == IMAGE_WALL_LAMP)     ||
@@ -356,7 +392,8 @@ bool check_if_imageID_is_light(s32 imageID)
         (imageID == IMAGE_256_LIGHT)     ||
         (imageID == IMAGE_HANGING_LAMP)  ||
         (imageID == IMAGE_NEON_LAMP)     ||
-        (imageID == IMAGE_LINEAR_LAMP))
+        (imageID == IMAGE_LINEAR_LAMP)   ||
+        lightIsCartLight(imageID))   /* PORT */
     {
         // Will darken when shot
         return 1;
@@ -494,13 +531,11 @@ void redarken_lights_in_room(s32 room_index)
 
         if (room_index != unk->room_index) { continue; }
 
-#ifndef TARGET_N64
         if (lightDbgOn()) {
             fprintf(stderr, "lightdbg: redarken room=%d vtx=%d cn=[%02x %02x %02x %02x]\n", room_index, unk->vtx_index,
                     vertex[unk->vtx_index].v.cn[0], vertex[unk->vtx_index].v.cn[1],
                     vertex[unk->vtx_index].v.cn[2], vertex[unk->vtx_index].v.cn[3]);
         }
-#endif
         vertex[unk->vtx_index].v.cn[0] >>= 2;
         vertex[unk->vtx_index].v.cn[1] >>= 2;
         vertex[unk->vtx_index].v.cn[2] >>= 2;
@@ -508,12 +543,9 @@ void redarken_lights_in_room(s32 room_index)
 #ifdef PORT
         beanStageLightDarkened(room_index, unk->vtx_index);
 #endif
-#ifndef TARGET_N64
         { /* the room cache holds a copy of these colours (roc_hooks.c) */
-            extern void portRoomCacheRoomFreed(s32 room);
             portRoomCacheRoomFreed(room_index);
         }
-#endif
     }
 }
 
@@ -531,14 +563,12 @@ void darken_vertex_in_room(Vtx * vertex, s32 room_index)
     darkened_light_table[cur_entry_darkened_light_table].room_index = (u16) room_index;
     darkened_light_table[cur_entry_darkened_light_table].vtx_index = vtx_index;
 
-#ifndef TARGET_N64
     if (lightDbgOn()) {
         fprintf(stderr, "lightdbg: darken room=%d vtx=%d cn=[%02x %02x %02x %02x] -> [%02x %02x %02x %02x] (entry %d)\n",
                 room_index, vtx_index, vertex->v.cn[0], vertex->v.cn[1], vertex->v.cn[2], vertex->v.cn[3],
                 vertex->v.cn[0] >> 2, vertex->v.cn[1] >> 2, vertex->v.cn[2] >> 2, vertex->v.cn[3] >> 2,
                 cur_entry_darkened_light_table);
     }
-#endif
     vertex->v.cn[0] >>= 2;
     vertex->v.cn[1] >>= 2;
     vertex->v.cn[2] >>= 2;
@@ -546,12 +576,9 @@ void darken_vertex_in_room(Vtx * vertex, s32 room_index)
 #ifdef PORT
     beanStageLightDarkened(room_index, vtx_index);
 #endif
-#ifndef TARGET_N64
     { /* the room cache holds a copy of these colours (roc_hooks.c) */
-        extern void portRoomCacheRoomFreed(s32 room);
         portRoomCacheRoomFreed(room_index);
     }
-#endif
 
     cur_entry_darkened_light_table++;
 
@@ -724,13 +751,11 @@ void lightFixtureBreak(Gfx * hit_gfx, u32 tri_type, s32 room_index)
             continue; 
         }
  
-#ifndef TARGET_N64
         if (lightDbgOn()) {
             fprintf(stderr, "lightdbg: BREAK room=%d slot=%d hit_gfx=%p (+%d) tri_type=%u already=%d\n",
                     room_index, i, (void *)hit_gfx, (int)(hit_gfx - light_fixture_table[i].ptr_start_pertinent_DL),
                     tri_type, darkened_light_table_contains_triangle(hit_gfx, tri_type, light_fixture_table[i].room_index));
         }
-#endif
         // If this tri is already darkened, do not darken it again.
         if (darkened_light_table_contains_triangle(hit_gfx, tri_type, light_fixture_table[i].room_index) != 0) 
         { 

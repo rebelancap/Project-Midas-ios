@@ -9,7 +9,18 @@ renders through Project Midas's Fast3D renderer on Metal, via ANGLE.
 
 Project Midas's own feature set comes along: its options, profiles, weapon sets
 and multiplayer setup are the upstream code, wrapped by an iOS/visionOS shell
-rather than replaced.
+rather than replaced. The current version is based on **Project Midas 1.1.0**.
+
+- **Solo and Co-Op**: the full campaign, the solo missions in split screen for
+  2 to 4 players, and two harder presets, License to Kill and Dark LTK (turn on
+  **LTK Difficulties** on the game's Tweaks page).
+- **Split-screen multiplayer** with the original scenarios plus King of the
+  Hill, Pad Intentions, Capture the Flag and Swop'n'Pop, and up to four teams.
+- Project Midas's profiles, weapon sets, match settings, music and arena
+  choice pages.
+
+Three things in Project Midas 1.1.0 are not in the iOS and visionOS builds: the
+Vulkan and HDR renderer, a separate window for each player, and mirrored arenas.
 
 Requires **iOS 15 or later**, or **Apple Vision Pro on visionOS 26 or later**.
 
@@ -107,8 +118,22 @@ With both on, a level the remaster redrew uses the remaster's art and the pack
 covers everything else; turn XBLA off to see the pack everywhere. Changes apply
 immediately.
 
+### Your own font files (optional)
+
+Project Midas can draw the game's text from your own copies of its two
+typefaces. Put a `.ttf` or `.otf` with "Zurich" in its name, one with "Bank" in
+its name (Bank Gothic), or both in
+**Files → Project Midas → Data → Textures → Base → Font**
+(make the folders if they are not there) and start the app again. **HD Font** on
+the game's Video options page switches between them and the usual text. No font
+file comes with the app.
+
+### Saves
+
 Your saves, settings and profiles live in the same app folder, visible in the
-Files app, separate from the game data.
+Files app, separate from the game data. Progress is in
+`Data/Saves/midas.sav`. Versions up to 1.0.3 used `eeprom.bin` in the same
+folder: it is imported the first time a newer version starts, and kept.
 
 ## Controls
 
@@ -116,8 +141,9 @@ Files app, separate from the game data.
   Project Midas's own layout: right trigger fire, left trigger aim, A use,
   B next gadget, X reload, Y next weapon, left-stick click crouch. While
   aiming, the left stick zooms the sniper rifle and camera (up / down) and
-  leans (left / right). Project Midas's local split-screen multiplayer works
-  with **one controller per player**.
+  leans (left / right). Split-screen multiplayer and Co-Op work with **one
+  controller per player**. Controllers with a gyro can aim with it: turn it on
+  in the game under **Options → Control → player → Gyro Aiming**.
 - **Touch controls** appear automatically when no controller is connected
   (Auto / On / Off): a move stick on the left, drag on the right to look, and
   buttons for FIRE, AIM, USE, RELOAD, WEAPON, CROUCH (tap to crouch, tap
@@ -161,13 +187,13 @@ Screen**. A paired controller is strongly recommended in the headset.
 
 Requires macOS with Xcode (iOS and visionOS SDKs), plus `cmake`, `ninja` and
 `xcodegen` (`brew install cmake ninja xcodegen`). **No game data is needed to
-build.** The upstream Docker build is for the 32-bit PC targets and is not
-used here.
+build.** The upstream Docker build is for the PC targets and is not used here.
 
 ```sh
-scripts/bootstrap-deps.sh          # link prebuilt ANGLE (Metal) slices and static
-                                   # SDL2 into work/ (the script names the sources;
-                                   # scripts/build-sdl2-visionos.sh builds SDL2 for xrOS)
+scripts/bootstrap-deps.sh          # link prebuilt ANGLE (Metal) slices into work/ (the
+                                   # script names the sources) and build static SDL3
+scripts/build-sdl3.sh all          # SDL3 by itself: fetches the 3.4.18 release, checks
+                                   # it, applies patches/sdl3 and builds every slice
 scripts/build-ios.sh simulator     # engine -> build-ios-sim/libmidas.a, then the app
 scripts/build-ios.sh device        # engine -> build-ios-device/libmidas.a, signed app
 scripts/build-ios.sh xrsimulator   # visionOS simulator
@@ -183,8 +209,9 @@ Products land in `build/Build/Products/Release-<sdk>/ProjectMidas.app`. Device
 builds sign with your own team: `GE_TEAM_ID=<your team id> scripts/build-ios.sh device`
 (see the comment in `scripts/build-ios.sh` for an optional App Store Connect key).
 
-Upstream Project Midas assumes a 32-bit build (a guest address is a host
-pointer). The arm64 work lives in `port/apple/`, `app/`, `scripts/` and
+Upstream's own 64-bit build, new in 1.1.0, keeps the game's data below 2 GB,
+which iOS does not allow, so this port keeps its own pointer handling for arm64.
+That work lives in `port/apple/`, `app/`, `scripts/` and
 `#ifdef`-guarded edits elsewhere, so upstream changes fold in cleanly.
 
 ## Credits
@@ -209,9 +236,9 @@ pointer). The arm64 work lives in `port/apple/`, `app/`, `scripts/` and
     Assenat, the 1964 emulator and its mouse injector, and J.M.P. van
     Waveren's *The DOOM III Network Architecture*
   - Bundled third-party code (Fast3D by Emill and MaikelChan, glad,
-    SDL_GameControllerDB and others) keeps its own licence; see
+    SDL_GameControllerDB, stb_truetype and others) keeps its own licence; see
     `tools/THIRD_PARTY_NOTICES.txt`.
-- **[SDL2](https://libsdl.org)**: windowing, input and audio.
+- **[SDL3](https://libsdl.org)**: windowing, input and audio.
 - **[ANGLE](https://chromium.googlesource.com/angle/angle)**: OpenGL ES on
   Metal, which is how the renderer reaches the GPU here.
 - **[Perfect Dark for iPhone & Apple Vision Pro](https://github.com/rebelancap/perfect-dark-ios)**,

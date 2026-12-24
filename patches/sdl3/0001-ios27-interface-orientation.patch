@@ -1,0 +1,180 @@
+SDL3 3.4.18 - take the interface orientation from the window scene on iOS 27.
+
+A UIScene app linked against the iOS 27 SDK gets UIInterfaceOrientationUnknown
+from the deprecated -[UIApplication statusBarOrientation]. Stock 3.4.18 reads
+that as "portrait" and, for a resizable window, swaps the view to 420x912 pt on
+a 912x420 pt landscape scene: the game renders in a column on the left (measured
+on the iPhone Air simulator, iOS 27.0).
+
+PROVENANCE: a backport of SDL's own fix, first released in 3.4.20 (compared
+with the release-3.4.20 sources of the same files, zlib licence). Taken: the
+UIKit_GetInterfaceOrientation() helper and its callers, UIKit_ComputeViewFrame
+using the window bounds as they are on iOS 13+, and the scene delegate's
+didUpdateEffectiveGeometry. Left out: 3.4.20's external-display scene, repeated
+main() and window-focus changes. DROP THIS PATCH when SDL_VERSION in
+scripts/build-sdl3.sh reaches 3.4.20 or later.
+
+Applied by scripts/build-sdl3.sh onto the release tarball. visionOS and tvOS
+compile exactly what they did before, apart from the shared header.
+
+diff --git a/src/video/uikit/SDL_uikitappdelegate.m b/src/video/uikit/SDL_uikitappdelegate.m
+--- a/src/video/uikit/SDL_uikitappdelegate.m
++++ b/src/video/uikit/SDL_uikitappdelegate.m
+@@ -67,7 +67,7 @@
+ // Load a launch image using the old UILaunchImageFile-era naming rules.
+ static UIImage *SDL_LoadLaunchImageNamed(NSString *name, int screenh)
+ {
+-    UIInterfaceOrientation curorient = [UIApplication sharedApplication].statusBarOrientation;
++    UIInterfaceOrientation curorient = UIKit_GetInterfaceOrientation();
+     UIUserInterfaceIdiom idiom = [UIDevice currentDevice].userInterfaceIdiom;
+     UIImage *image = nil;
+ 
+@@ -207,7 +207,7 @@
+ 
+ 
+ #if !defined(SDL_PLATFORM_TVOS) && !defined(SDL_PLATFORM_VISIONOS)
+-        UIInterfaceOrientation curorient = [UIApplication sharedApplication].statusBarOrientation;
++        UIInterfaceOrientation curorient = UIKit_GetInterfaceOrientation();
+ 
+         // We always want portrait-oriented size, to match UILaunchImageSize.
+         if (screenw > screenh) {
+@@ -418,6 +418,19 @@
+     SDL_SetMainReady();
+     [self performSelector:@selector(postFinishLaunch) withObject:nil afterDelay:0.0];
+ }
++
++#if !defined(SDL_PLATFORM_TVOS) && !defined(SDL_PLATFORM_VISIONOS) && __IPHONE_OS_VERSION_MAX_ALLOWED >= 270000
++- (void)windowScene:(UIWindowScene *)windowScene didUpdateEffectiveGeometry:(UIWindowSceneGeometry *)previousEffectiveGeometry API_AVAILABLE(ios(26.0))
++{
++    if (@available(iOS 27.0, *)) {
++        const bool orientationchanged = (windowScene.effectiveGeometry.interfaceOrientation != previousEffectiveGeometry.interfaceOrientation);
++        if (orientationchanged) {
++            SDL_OnApplicationDidChangeStatusBarOrientation();
++        }
++    }
++}
++
++#endif
+ 
+ - (void)scene:(UIScene *)scene openURLContexts:(NSSet<UIOpenURLContext *> *)URLContexts
+ {
+diff --git a/src/video/uikit/SDL_uikitmodes.m b/src/video/uikit/SDL_uikitmodes.m
+--- a/src/video/uikit/SDL_uikitmodes.m
++++ b/src/video/uikit/SDL_uikitmodes.m
+@@ -330,8 +330,11 @@
+ {
+ #ifndef SDL_PLATFORM_TVOS
+     if (uiscreen == [UIScreen mainScreen]) {
+-        return UIInterfaceOrientationIsLandscape([UIApplication sharedApplication].statusBarOrientation);
+-    } else
++        UIInterfaceOrientation orientation = UIKit_GetInterfaceOrientation();
++        if (orientation != UIInterfaceOrientationUnknown) {
++            return UIInterfaceOrientationIsLandscape(orientation);
++        }
++    }
+ #endif // !SDL_PLATFORM_TVOS
+     {
+         CGSize size = uiscreen.bounds.size;
+@@ -484,7 +487,13 @@
+ #if !defined(SDL_PLATFORM_TVOS) && !defined(SDL_PLATFORM_VISIONOS)
+ void SDL_OnApplicationDidChangeStatusBarOrientation(void)
+ {
+-    BOOL isLandscape = UIInterfaceOrientationIsLandscape([UIApplication sharedApplication].statusBarOrientation);
++    UIInterfaceOrientation interface_orientation = UIKit_GetInterfaceOrientation();
++    if (interface_orientation == UIInterfaceOrientationUnknown) {
++        // We'll get another notification once the orientation is known
++        return;
++    }
++
++    BOOL isLandscape = UIInterfaceOrientationIsLandscape(interface_orientation);
+     SDL_VideoDisplay *display = SDL_GetVideoDisplay(SDL_GetPrimaryDisplay());
+ 
+     if (display) {
+@@ -518,7 +527,7 @@
+             }
+         }
+ 
+-        switch ([UIApplication sharedApplication].statusBarOrientation) {
++        switch (interface_orientation) {
+         case UIInterfaceOrientationPortrait:
+             orientation = SDL_ORIENTATION_PORTRAIT;
+             break;
+diff --git a/src/video/uikit/SDL_uikitvideo.h b/src/video/uikit/SDL_uikitvideo.h
+--- a/src/video/uikit/SDL_uikitvideo.h
++++ b/src/video/uikit/SDL_uikitvideo.h
+@@ -42,6 +42,9 @@
+ #endif
+ 
+ extern API_AVAILABLE(ios(13.0)) UIWindowScene *UIKit_GetActiveWindowScene(void);
++#if !defined(SDL_PLATFORM_TVOS) && !defined(SDL_PLATFORM_VISIONOS)
++extern UIInterfaceOrientation UIKit_GetInterfaceOrientation(void);
++#endif
+ 
+ extern void UIKit_SetGameControllerInteraction(bool enabled);
+ extern void UIKit_SetViewGameControllerInteraction(UIView *view, bool enabled);
+diff --git a/src/video/uikit/SDL_uikitvideo.m b/src/video/uikit/SDL_uikitvideo.m
+--- a/src/video/uikit/SDL_uikitvideo.m
++++ b/src/video/uikit/SDL_uikitvideo.m
+@@ -236,24 +236,51 @@
+      * This is a workaround until a better solution can be found.
+      * https://bugzilla.libsdl.org/show_bug.cgi?id=3505
+      * https://bugzilla.libsdl.org/show_bug.cgi?id=3465
+-     * https://forums.developer.apple.com/thread/65337 */
+-    UIInterfaceOrientation orient = [UIApplication sharedApplication].statusBarOrientation;
+-    BOOL landscape = UIInterfaceOrientationIsLandscape(orient) ||
+-                    !(UIKit_GetSupportedOrientations(window) & (UIInterfaceOrientationMaskPortrait | UIInterfaceOrientationMaskPortraitUpsideDown));
+-    BOOL fullscreen = CGRectEqualToRect(screen.bounds, frame);
++     * https://forums.developer.apple.com/thread/65337
++     *
++     * On iOS 13 and newer the window bounds match the interface orientation,
++     * which may not be known yet at launch, and iPadOS 26 doesn't let resizable
++     * applications lock the orientation, so we use the window bounds as-is there.
++     */
++    if (!UIKit_IsSystemVersionAtLeast(13.0)) {
++        UIInterfaceOrientation orientation = UIKit_GetInterfaceOrientation();
++        BOOL landscape = UIInterfaceOrientationIsLandscape(orientation) ||
++                         !(UIKit_GetSupportedOrientations(window) & (UIInterfaceOrientationMaskPortrait | UIInterfaceOrientationMaskPortraitUpsideDown));
++        BOOL fullscreen = CGRectEqualToRect(screen.bounds, frame);
+ 
+-    /* The orientation flip doesn't make sense when the window is smaller
+-     * than the screen (iPad Split View, for example). */
+-    if (fullscreen && (landscape != (frame.size.width > frame.size.height))) {
+-        float height = frame.size.width;
+-        frame.size.width = frame.size.height;
+-        frame.size.height = height;
++        /* The orientation flip doesn't make sense when the window is smaller
++         * than the screen (iPad Split View, for example). */
++        if (fullscreen && (landscape != (frame.size.width > frame.size.height))) {
++            float height = frame.size.width;
++            frame.size.width = frame.size.height;
++            frame.size.height = height;
++        }
+     }
+ #endif
+ 
+     return frame;
+ }
+ #endif // SDL_PLATFORM_VISIONOS
++
++#if !defined(SDL_PLATFORM_TVOS) && !defined(SDL_PLATFORM_VISIONOS)
++UIInterfaceOrientation UIKit_GetInterfaceOrientation(void)
++{
++#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 270000
++    if (@available(iOS 27.0, *)) {
++        UIWindowScene *windowScene = UIKit_GetActiveWindowScene();
++        if (windowScene != nil) {
++            return windowScene.effectiveGeometry.interfaceOrientation;
++        }
++        return UIInterfaceOrientationUnknown;
++    }
++#endif
++
++#pragma clang diagnostic push
++#pragma clang diagnostic ignored "-Wdeprecated-declarations"
++    return [UIApplication sharedApplication].statusBarOrientation;
++#pragma clang diagnostic pop
++}
++#endif // !SDL_PLATFORM_TVOS && !SDL_PLATFORM_VISIONOS
+ 
+ UIWindowScene *UIKit_GetActiveWindowScene(void)
+ {

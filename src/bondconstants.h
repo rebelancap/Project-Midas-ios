@@ -607,6 +607,22 @@ BITFLAG(RUNTIMEBITFLAG,
 #define RUNTIMEBITFLAG_00000800       0X00000800
 #define RUNTIMEBITFLAG_PADLOCKEDDOOR  0X00002000
 #define RUNTIMEBITFLAG_HASOWNER       0X00080000
+/* PORT (8-player online): the owner field above is 2 bits (seats 0-3) and
+ * HASOWNER sits right above it, so seat bit 2 lives in a free bit of its own.
+ * Seats 0-3 never set it: offline objects are bit-identical. Every owner
+ * write and read goes through these two. A negative owner (a guard's shot,
+ * chrai.c passes -1) keeps Rare's exact `-1 << 17` (every bit from 17 up,
+ * read back as 3); bit 31 marks that case so OWNER_HI is not read as seat
+ * bit 2 there (nothing else reads bit 31; a seat's write clears it). */
+#define RUNTIMEBITFLAG_OWNER_HI       0x00100000
+#define RUNTIMEBITS_OWNER_SET(flags, pn) \
+    ((flags) = ((s32)(pn) < 0) \
+        ? (((flags) & ~RUNTIMEBITFLAG_OWNER) | ((pn) << RUNTIMEBITSHIFT_OWNER)) \
+        : (((flags) & ~(RUNTIMEBITFLAG_OWNER | RUNTIMEBITFLAG_OWNER_HI | 0x80000000u)) \
+           | ((((u32)(pn)) & 3u) << RUNTIMEBITSHIFT_OWNER) | ((((u32)(pn)) & 4u) ? RUNTIMEBITFLAG_OWNER_HI : 0u)))
+#define RUNTIMEBITS_OWNER_GET(flags) \
+    ((s32)((((u32)(flags) & RUNTIMEBITFLAG_OWNER) >> RUNTIMEBITSHIFT_OWNER) \
+           | ((((u32)(flags) & (RUNTIMEBITFLAG_OWNER_HI | 0x80000000u)) == RUNTIMEBITFLAG_OWNER_HI) ? 4u : 0u)))
 
 #define WEAPONSTATBITFLAG_00000001 0x1
 /* skip from fire to reload animation; item "disappears" after use, redrawn from off-screen like knives" */
@@ -1273,7 +1289,6 @@ typedef enum CHEAT_IDS
     CHEAT_UNLOCK_AZTEK,
     CHEAT_UNLOCK_EGYPT,
 
-#ifndef TARGET_N64
     /* the cheat folder's PORT tab (front.c menu15): the JP release's 2x
      * Hunting Knives, which gives a sniper rifle and a rocket launcher
      * instead (the knife was cut from that release) */
@@ -1285,7 +1300,6 @@ typedef enum CHEAT_IDS
     /* PORT tab: every door opens for the player - keys, padlocks and
      * one-way doors ignored (propobj.c propdoorInteract) */
     CHEAT_PORT_UNLOCK_DOORS,
-#endif
 
     CHEAT_INVALID,
 
@@ -1818,7 +1832,6 @@ char *LEVELID_ToString[] = {
 
 typedef enum LEVEL_SOLO_SEQUENCE
 {
-#if defined(PORT) || !defined(TARGET_N64)
     /* D142: GCC/mingw gives an all-non-negative enum an *unsigned* underlying
      * type, so descending loops that rely on the counter going negative to
      * terminate spin forever -- e.g. `for (s = SP_LEVEL_EGYPT; s >= SP_LEVEL_DAM;
@@ -1829,7 +1842,6 @@ typedef enum LEVEL_SOLO_SEQUENCE
     /* Midas/donor convergent fix (Midas spelled it SP_LEVEL_NONE, unused by
      * name); one definition for every PC build, docs/port-ios/04. */
     SP_LEVEL__PORT_SIGNED = -1,
-#endif
     SP_LEVEL_DAM,
     SP_LEVEL_FACILITY,
     SP_LEVEL_RUNWAY,
@@ -1941,6 +1953,10 @@ typedef enum MENU
     MENU_PORT_SHEET,   /* PORT: the Options folder's placeholder pages (Gameplay
                         * / Control / Display rows, CREDITS tab) - front.c
                         * menu1C */
+    /* Port-Netplay (PC only; appended after MENU_SPECTRUM_EMU / MENU_PORT_OPTIONS
+     * because boss.c compares menu ordinals against MENU_FILE_SELECT).
+     * Harmless in the N64 build - no dispatch arms exist there. */
+    MENU_MP_LOCAL_ONLINE, /* then ONLINE / PLAYER SETUP, which are MENU_PORT_SHEET sheets */
     MENU_MAX
 } MENU;
 
@@ -2025,12 +2041,10 @@ typedef enum MP_STAGE_SELECTED
     MP_STAGE_ARCHIVES,
     MP_STAGE_CAVERNS,
     MP_STAGE_EGYPT,
-#ifndef TARGET_N64
     /* PORT: Rare's cut arenas whose Ump_ setups are in the ROM, appended so
      * saved / replayed arena numbers keep their meaning */
     MP_STAGE_STATUE,
     MP_STAGE_CRADLE,
-#endif
     MP_STAGE_SELECTED_MAX
 } MP_STAGE_SELECTED;
 
@@ -2056,6 +2070,12 @@ typedef enum MPSCENARIOS
     SCENARIO_2v2,
     SCENARIO_3v1,
     SCENARIO_2v1,
+    SCENARIO_COOP,     // PORT: the solo missions with 2-4 players (docs/port/coop.md)
+    SCENARIO_HOTSEAT,  // PORT: online only - 2-4 play, the rest queue; a death hands the screen to the next (docs/port/hotseat.md)
+    SCENARIO_SWOPNPOP, // PORT: Tournament Edition's Swop'n'Pop - every 10-25 s the players rotate bodies (docs/port/swopnpop.md)
+    SCENARIO_KOTH,     // PORT: Tournament Edition's King of the Hill, native on every arena (port/src/game_modes.c, docs/port/hill-pads.md)
+    SCENARIO_PADS,     // PORT: Tournament Edition's Pad Intentions (the same)
+    SCENARIO_CTF,      // PORT: Capture the Flag, native on every arena (port/src/game_modes.c, docs/port/hill-pads.md)
     MPSCENARIOS_MAX
 } MPSCENARIOS;
 
@@ -2230,6 +2250,9 @@ typedef enum PORTALFLAGS
 #define BLANKSAVEDATA {0, 0, SAVEFLAGS_SET(0,0,BOND_BROSNAN,1), 0x00, 0xFF, 0xFF, DEFAULT_OPTIONS, 0x00, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
 
 #define MAX_PLAYER_COUNT 4
+#define MAX_LOCAL_PLAYERS 4
+/* a seat number folded into a per-seat array (was `& 3`) */
+#define MAX_PLAYER_MASK (MAX_PLAYER_COUNT - 1)
 
 #define FOLDER_INVALID -1
 #define FOLDER1 0x0
@@ -3114,7 +3137,6 @@ enum CCRMLUT
         BODY_Male_Pierce_Bond_Tuxedo,
         BODY_Natalya_Jungle_Fatigues,
         BODIES_MAX
-#if defined(PORT) || !defined(TARGET_N64)
         /* D65b: same class of bug as D65 (HEADS). ROM tables store 0xFFFFFFFF in
          * body fields as a "no body" sentinel and the cast-end check compares
          * `intro_char_table[f].body < 0`. The N64 toolchain gave this enum a
@@ -3128,7 +3150,6 @@ enum CCRMLUT
         /* Midas/donor convergent fix (Midas spelled it BODY_INVALID, unused
          * by name); one definition for every PC build, docs/port-ios/04. */
         , BODY_FIXED = -1
-#endif
     } BODIES;
     
     typedef enum GENDER
@@ -3189,7 +3210,6 @@ enum CCRMLUT
         HEAD_COUNT        = HEAD_END - HEAD_START,         // Total number of heads
         HEAD_MALE_COUNT   = HEAD_F_START - HEAD_START,     // Total number of usable randon male heads
         HEAD_FEMALE_COUNT = HEAD_BOND_START - HEAD_F_START, // Total number of usable randon female heads
-#if defined(PORT) || !defined(TARGET_N64)
         /* D65: the N64 toolchain treated these sentinels as signed (HEAD_FIXED == -1),
          * so `head >= 0` guards compiled to real branches. PC GCC picks unsigned int
          * as this enum's underlying type (0xFFFFFFFF > INT_MAX), which makes every
@@ -3199,10 +3219,6 @@ enum CCRMLUT
         /* Midas/donor convergent fix; one definition for every PC build. */
         HEAD_FIXED        = -1,
         HEAD_RANDOM       = -97
-#else
-        HEAD_FIXED        = 0xFFFFFFFF,
-        HEAD_RANDOM       = 0xFFFFFF9F
-#endif
     } HEADS;
 
     //Canonical name and style "ai_destroyobj 2 : (def->obj == PROP_ELVIS_SAUCER)\n"
@@ -4731,7 +4747,6 @@ typedef enum PROJECTILES
 #define MAX_CHRWAYPOINTS         6
 #define MAX_WAYMODE              ((s32)WAYMODE_MAGIC)
 #define MAX_TEXTURES             3001
-#if defined(PORT) || !defined(TARGET_N64)
 /* D96: the room-list producers all work with up to 7 rooms
  * (chrpropUpdateRoomList's `s32 rooms[7]` scratch, sub_GAME_7F0B21B0 /
  * sub_GAME_7F0BA2D4 both passed max=7), then chrpropUpdateRoomList writes
@@ -4746,9 +4761,6 @@ typedef enum PROJECTILES
 /* Midas/donor convergent fix (Midas: "was 4 with an adjacent unk30
  * absorbing the overflow"); one definition for every PC build. */
 #define PROPRECORD_STAN_ROOM_LEN 8
-#else
-#define PROPRECORD_STAN_ROOM_LEN 4
-#endif
 #define NUMBER_SHOTGUN_BULLETS   5
 
 #ifdef VERSION_EU
@@ -4798,16 +4810,11 @@ typedef enum PROJECTILES
 #define getDistanceSquared(vec)             (vec.x * vec.x) + (vec.y * vec.y) + (vec.z * vec.z)
 #define isVectorDistanceLessThan(dist, vec) (dist * dist) <= vec
 
-#ifdef TARGET_N64
-#define _mkshort(a, b)            ((a << 8) | (b & 0xff))
-#define _mkword(a, b)             ((a << 16) | (b & 0xffff))
-#else
 /* PORT: little-endian build. These pack s32 streams that are read back through
  * u8/u16 struct fields, so the halves are swapped to keep the byte order the
  * readers expect. */
 #define _mkshort(a, b)            ((((b) & 0xff) << 8) | ((a) & 0xff))
 #define _mkword(a, b)             ((((b) & 0xffff) << 16) | ((a) & 0xffff))
-#endif
 #define CharArrayTo16(val, index) (                                         val[index+1] | val[index] << 8)
 #define CharArrayTo24(val, index) (                     val[index+1] << 8 | val[index+2] | val[index] << 16)
 #define CharArrayTo32(val, index) (val[index+1] << 16 | val[index+2] << 8 | val[index+3] | val[index] << 24)
@@ -4866,28 +4873,6 @@ typedef enum PROJECTILES
  * @param HASNAMES:  (Optional TRUE/FALSE) Has debug names
  * @param NUMJOINTS: (Optional Integer) Number of Joints
  */
-#ifdef TARGET_N64
-#define New_ModelSkeleton(NAME, SKELSIZE, HASNAMES, NUMJOINTS) \
-    ModelSkeleton SKELETON(##NAME##) = {                   \
-    IF_ELSE(IS_EMPTY(NUMJOINTS))                           \
-    (                                                      \
-        sizeof(JOINTLIST(NAME))/sizeof(ModelJoint)         \
-    )                                                      \
-    (                                                      \
-        NUMJOINTS                                          \
-    ),                                                     \
-    0,                                                     \
-    JOINTLIST(##NAME##),                                   \
-    SKELSIZE,                                              \
-    0                                                      \
-    IF(AND(DEFINED(DEBUG), BOOL(HASNAMES)))                \
-    (                                                      \
-        DEFER(COMMA)() jointnames_##NAME                   \
-    )                                                      \
-    };
-
-#define MODELSKELETON(NAME, NUMJOINTS, SKELSIZE) ModelSkeleton SKELETON( ## NAME ## ) = {NUMJOINTS, 0, JOINTLIST( ## NAME ## ), SKELSIZE, 0};
-#else
 /* PC port: `( ## NAME ## )` pastes "(" with the name - an invalid token gcc
  * rejects; inside an invocation the ## is a no-op anyway. */
 #define New_ModelSkeleton(NAME, SKELSIZE, HASNAMES, NUMJOINTS) \
@@ -4910,7 +4895,6 @@ typedef enum PROJECTILES
     };
 
 #define MODELSKELETON(NAME, NUMJOINTS, SKELSIZE) ModelSkeleton SKELETON(NAME) = {NUMJOINTS, 0, JOINTLIST(NAME), SKELSIZE, 0};
-#endif
 
 
 /**

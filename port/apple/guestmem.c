@@ -287,3 +287,25 @@ size_t guestMemReadableFrom(const void *p, size_t cap)
 }
 
 #endif
+
+#ifdef GE_GUESTCHECK
+uint32_t guestAddrChecked(const void *p, const char *file, int line)
+{
+    static struct { const char *file; int line; } seen[256];
+    static int n;
+
+    if ((uintptr_t)p >= GUEST_WINDOW_SIZE && !GUEST_IN_WINDOW(p)) {
+        int i;
+
+        for (i = 0; i < n && !(seen[i].file == file && seen[i].line == line); i++) {}
+        if (i == n && n < 256) {
+            seen[n].file = file;
+            seen[n++].line = line;
+            extern int printf(const char *, ...);
+
+            printf("ge: guestcheck: GUEST_ADDR(%p) TRUNCATES a pointer outside the window: %s:%d\n", p, file, line);
+        }
+    }
+    return (uint32_t)(uintptr_t)p;
+}
+#endif

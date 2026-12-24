@@ -1678,7 +1678,7 @@ static void writeLeaf(struct gdlbuf *l, struct vtxbuf *vb, const struct stri *tr
  *    after it stops being drawn, as the Vtx themselves do.
  */
 #include "game/lightfixture.h"
-#define G_VTXPATCH_EXT 0x51 /* port/fast3d/gbiex_compat.h */
+#include "port_dlops.h" /* G_VTXPATCH_EXT */
 
 struct darklight {   /* an N64 triangle drawn with a light texture */
     s32 grid;        /* its index in the dealing grid (filetris), or -1 */

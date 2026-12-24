@@ -259,10 +259,19 @@ for i in $(seq 1 30); do
 	S="$(bridge "3d state")"
 	[ "$(kv angle_3d "$S")" = 1 ] && [ "$(kv eye_publishes "$S")" -ge $((P0 + 60)) ] 2>/dev/null && break
 done
-bridge_retry "3d shot L v3d-peye.ppm" > "$D3/A09-shot-peye.txt"
-grep -q '^shot_src=eyeL' "$D3/A09-shot-peye.txt" || fail "3D leg: the paused eye shot did not come off eye L"
+# 1.1.0: four eye shots, the best one counts. The watch's screen plays
+# short bursts of random static at a frozen game time, and one shot landing in a
+# burst failed this item in several earlier runs (92-94 %, every differing
+# pixel on the watch's screen). The 99.5 % is unchanged, and a real difference
+# between the eye and the window is in all four.
+: > "$D3/A09-shot-peye.txt"
+for i in 1 2 3 4; do
+	R="$(bridge_retry "3d shot L v3d-peye$i.ppm")"; echo "$R" >> "$D3/A09-shot-peye.txt"
+	echo "$R" | grep -q '^shot_src=eyeL' || fail "3D leg: paused eye shot $i did not come off eye L"
+	sleep 0.7
+done
 S="$(s3)"; echo "$S" > "$D3/A10-3d-state-reentered.txt"
-for f in v3d-p2d-a v3d-p2d-b v3d-peye; do mv -f "$DOCS/$f.ppm" "$D3/" 2>/dev/null || fail "3D leg: no $f.ppm"; done
+for f in v3d-p2d-a v3d-p2d-b v3d-peye1 v3d-peye2 v3d-peye3 v3d-peye4; do mv -f "$DOCS/$f.ppm" "$D3/" 2>/dev/null || fail "3D leg: no $f.ppm"; done
 M="$(python3 - "$D3" <<'PY'
 import sys, os
 from PIL import Image, ImageChops
@@ -273,11 +282,13 @@ def within(a, b):
     bands = ImageChops.difference(a, b).split()
     mx = ImageChops.lighter(ImageChops.lighter(bands[0], bands[1]), bands[2])
     h = mx.histogram(); return sum(h[:17]) / sum(h) * 100.0
-a, b, e = load("v3d-p2d-a"), load("v3d-p2d-b"), load("v3d-peye")
-if a.size != e.size:
-    print(f"sizes differ: 2D {a.size} eye {e.size}"); sys.exit(1)
-w = max(within(a, e), within(b, e)); fl = within(a, b)
-print(f"eye vs window {w:.3f} % within 16/255 (2D-vs-2D floor {fl:.3f} %), {e.size[0]}x{e.size[1]}")
+a, b = load("v3d-p2d-a"), load("v3d-p2d-b")
+eyes = [load(f"v3d-peye{i}") for i in (1, 2, 3, 4)]
+e = eyes[0]
+if any(a.size != x.size for x in eyes):
+    print(f"sizes differ: 2D {a.size} eye {[x.size for x in eyes]}"); sys.exit(1)
+ws = [max(within(a, x), within(b, x)) for x in eyes]; w = max(ws); fl = within(a, b)
+print(f"eye vs window {w:.3f} % within 16/255 (4 shots: {' '.join(f'{x:.2f}' for x in ws)}; 2D-vs-2D floor {fl:.3f} %), {e.size[0]}x{e.size[1]}")
 sys.exit(0 if w >= 99.5 else 1)
 PY
 )" && pass M2.eye "$M" || bad M2.eye "$M"
@@ -661,7 +672,7 @@ echo "  3D leg: $T3 s ($(grep -c '^  PASS' "$SUM") items PASS)"
 	echo "  M1.autoenter  A01-3d-state-autoenter.txt            M1.close  A06-3d-state-off.txt, A06-state-off.txt"
 	echo "  M5.1-rows     A02-settings-get-fresh.txt"
 	echo "  M2.panel      A04-room-3d.png, A04-room-3d-panelstrip.png, A03-3d-state-dam.txt (M2.fbo)"
-	echo "  M2.eye        v3d-p2d-a/b.png (2D, paused) vs v3d-peye.png (eye L, 0 %), A07/A09 shot replies"
+	echo "  M2.eye        v3d-p2d-a/b.png (2D, paused) vs v3d-peye1-4.png (eye L, 0 %, the best counts), A07/A09 shot replies"
 	echo "  M2.noswap     A10-3d-state-reentered.txt"
 	echo "  M4.park1/2    B-M4.park1/2-3d-state-parked.txt;  M4.exit1/2  B-M4.exit1/2-3d-state.txt"
 	echo "  M3.renders/pacing/classes  B10-3d-state-live.txt, B10-pacing-3d.txt"

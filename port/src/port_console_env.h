@@ -30,6 +30,7 @@ static const char *const sPortConEnvNames[] = {
     "GE_ALLROOMS",
     "GE_ALWAYSCROSSHAIR",
     "GE_ANIM_ZERO",
+    "GE_AUDIOSTATS",
     "GE_AUTOBTN",
     "GE_AUTOBTN2",
     "GE_AUTOFIRE",
@@ -92,6 +93,7 @@ static const char *const sPortConEnvNames[] = {
     "GE_GLPOLL",
     "GE_GLYPHDUMP",
     "GE_GOTO",
+    "GE_GPU_DEBUG",
     "GE_GUNSNDRATE",
     "GE_GUNSND_OVERLAP",
     "GE_GUN_AUDIT",
@@ -193,6 +195,7 @@ static const char *const sPortConEnvNames[] = {
     "GE_RDP_LOGF",
     "GE_RECTCLAMPDBG",
     "GE_RECTDBG",
+    "GE_RENDERER",
     "GE_RENDERTHREAD",
     "GE_RESDBG",
     "GE_RNGTRACE",
@@ -220,6 +223,7 @@ static const char *const sPortConEnvNames[] = {
     "GE_ROOM_AUDIT",
     "GE_RUMBLETEST",
     "GE_SEED",
+    "GE_SHADERCACHE",
     "GE_SHADERPREWARM",
     "GE_SHADE_WHITE",
     "GE_SHADOWALPHA",
@@ -249,6 +253,7 @@ static const char *const sPortConEnvNames[] = {
     "GE_SPAWNLOOK",
     "GE_SPAWNWEAPON",
     "GE_SPAWNXYZ",
+    "GE_SPAWNXYZ2",
     "GE_STAGE",
     "GE_STAGE_AFTER",
 #ifdef PORT
@@ -321,12 +326,14 @@ static const char *const sPortConEnvNames[] = {
     "GE_XINPUT",
     "GE_XLU_CENSUS",
     "GE_XLU_DEPTHKEY",
+    "GE_XLU_NOGLUE",
     "GE_XLU_NOPIN",
     "GE_XLU_NOPLANE",
     "GE_XLU_NOSCOPE",
     "GE_XLU_ROOMMEAN",
     "GE_XLU_ROOMUNITS",
     "GE_XLU_ZBIAS",
+    "GE_RANDOMBLOOD"
 };
 
 #endif /* PORT_CONSOLE_ENV_H */

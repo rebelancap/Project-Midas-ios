@@ -525,6 +525,18 @@
    "verdict": "SHIFTED-FIXED",
    "why": "donor D90: the PORT arm clears the record by field name (24-byte host record)",
    "src": "midas"
-  }
+  },
+    {"file": "src/game/chr.c", "re": "d = \\(u32\\) \\(\\(u8 \\*\\) chr - \\(u8 \\*\\) g_(ChrSlots|ActiveChrs)\\)", "verdict": "SAME", "why": "1.1.0: a byte difference tested against count * sizeof(record)", "src": "midas"},
+    {"file": "src/game/chraction.c", "re": "d = \\(u32\\) \\(\\(u8 \\*\\) self - \\(u8 \\*\\) g_ChrSlots\\)", "verdict": "SAME", "why": "1.1.0: as chr.c", "src": "midas"},
+    {"file": "src/game/cleanup_objects.c", "re": "p = \\(const u8 \\*\\) obj->projectile", "verdict": "SAME", "why": "1.1.0: range test against the pools by address; nothing read through p", "src": "midas"},
+    {"file": "src/game/image.c", "re": "u8 \\*to = \\(u8 \\*\\) pool->rightpos|pool->end - pool->start\\)", "verdict": "SAME", "why": "1.1.0: byte pool cursors (texture audit)", "src": "midas"},
+    {"file": "src/game/initobjects.c", "re": "\\(\\(SafeObjectRecord \\*\\) arg0\\)->next", "verdict": "SAME", "why": "1.1.0: the record is a SafeObjectRecord; its own member, host layout", "src": "midas"},
+    {"file": "src/game/model.c", "re": "modelBuildGroupMatrices\\(\\(Mtxf \\*\\*\\) arg0", "verdict": "SAME", "why": "1.1.0: argument cast only", "src": "midas"},
+    {"file": "src/game/objecthandler_2.c", "re": "bytes = \\(const u8 \\*\\) src", "verdict": "SAME", "why": "1.1.0: hashes n * sizeof(Gfx) bytes", "src": "midas"},
+    {"file": "src/game/propobj.c", "re": "vtxslot = \\(Vertex \\*\\*\\) MODEL_RWDATA_SLOT", "verdict": "SAME", "why": "1.1.0: MODEL_RWDATA_SLOT is the host-width slot; same as the site it was split from", "src": "midas"},
+    {"file": "port/src/level_mirror.c", "re": "p = \\(u8 \\*\\) file \\+ \\(uintptr_t\\) p", "verdict": "SAME", "why": "1.1.0: file offset resolved as stanLoadFile does; run under ASan in 1.1.0", "src": "midas"},
+    {"file": "port/src/pcsched.c", "re": "PORT_MEMP_ARENA_SIZE\\)", "verdict": "SAME", "why": "1.1.0: log line", "src": "midas"},
+    {"file": "src/game/gunfire.c", "kind": "N64ARM", "re": "\\(u8 \\*\\) icon", "verdict": "NOT-ACCESS", "why": "1.1.0: the #else arm; PORT reads through portAmmoIconHost", "src": "midas"},
+    {"file": "src/game/image_bank.c", "kind": "N64ARM", "re": "globalDL_0x000 \\+ 0x78", "verdict": "SAME", "why": "1.1.0: byte offset inside the contiguous oddtextures image", "src": "midas"}
  ]
 }

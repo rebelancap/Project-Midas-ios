@@ -79,14 +79,21 @@ fi
 cleanup() { [ "$KEEP" = 1 ] || rm -rf "$OUT"; }
 trap cleanup EXIT
 
-EEPROM="$BUILD/Data/Saves/eeprom.bin"
-eeprom_sum() { [ -f "$EEPROM" ] && shasum "$EEPROM" | cut -d' ' -f1 || echo none; }
-EEPROM0="$(eeprom_sum)"
+# Since upstream 1.1.0 progress lives in midas.sav; eeprom.bin is only read (imported once). Runs get
+# GE_NOSAVEWRITE=1, so neither file may change and every run starts from the same save.
+SAVES="$BUILD/Data/Saves"
+save_sum() {
+    local f
+    for f in midas.sav midas.sav.bak eeprom.bin; do
+        if [ -f "$SAVES/$f" ]; then shasum "$SAVES/$f" | cut -d' ' -f1; else echo "none"; fi
+    done | tr '\n' ' '
+}
+SAVE0="$(save_sum)"
 
 # run <name> <extra env...>: one headless run, digest to $OUT/<name>.hash
 run() {
     local name="$1"; shift
-    (cd "$BUILD" && env GE_ROM="$ROM" GE_NOMSGBOX=1 GE_FRAMES="$FRAMES" GE_TICKS="$TICKS" \
+    (cd "$BUILD" && env GE_ROM="$ROM" GE_NOMSGBOX=1 GE_NOSAVEWRITE=1 GE_FRAMES="$FRAMES" GE_TICKS="$TICKS" \
         GE_STAGE="$STAGE" GE_FIXEDTICK=1 GE_SEED="$SEED" GE_SIMHASH="$OUT/$name.hash" "$@" \
         timeout -s KILL 120 ./ProjectMidas >"$OUT/$name.log" 2>&1)
     local rc=$?
@@ -98,8 +105,9 @@ run() {
         tail -5 "$OUT/$name.log" >&2
         exit 2
     fi
-    if [ "$(eeprom_sum)" != "$EEPROM0" ]; then
-        echo "gate: WARNING run $name changed $EEPROM (save state now differs between runs)" >&2
+    if [ "$(save_sum)" != "$SAVE0" ]; then
+        echo "gate: run $name changed a file in $SAVES although GE_NOSAVEWRITE=1 is set" >&2
+        exit 2
     fi
     printf '  %-8s %5d ticks hashed\n' "$name" "$(wc -l <"$OUT/$name.hash")"
 }

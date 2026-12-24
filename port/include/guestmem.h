@@ -63,7 +63,13 @@ extern uintptr_t g_guestBase;
 /* Live host pointer for an absolute cart/DRAM symbol (romassets_*.s). */
 #define CART_SYM(sym)  ((void *)(g_guestBase + (uintptr_t)(uint32_t)(uintptr_t)&(sym)))
 /* Truncate a host pointer back to its guest address (lossless by design). */
+#ifdef GE_GUESTCHECK
+/* -DGE_GUESTCHECK=1: report each site that truncates a pointer from outside the window. */
+extern uint32_t guestAddrChecked(const void *p, const char *file, int line);
+#define GUEST_ADDR(p)  (guestAddrChecked((const void *)(uintptr_t)(p), __FILE__, __LINE__))
+#else
 #define GUEST_ADDR(p)  ((uint32_t)(uintptr_t)(p))
+#endif
 /*
  * Repair a pointer that may have been round-tripped through an s32/u32 (the
  * decomp is full of `s32` parameters and fields that in fact carry pointers).

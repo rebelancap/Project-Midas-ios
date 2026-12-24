@@ -48,12 +48,10 @@
 #error "extprobe.c is 64-bit port code"
 #endif
 
-/* fast3d opcodes (port/fast3d/gbiex_compat.h; fast3d's header is C++-side) */
+/* fast3d opcodes: ours from port_dlops.h, the rest as in fast3d's C++-side
+ * port/fast3d/gbiex_compat.h */
+#include "port_dlops.h"
 #define PROBE_G_CLEAR_DEPTH_EXT   0x44
-#define PROBE_G_SETDEPTHBIAS_EXT  0x50
-#define PROBE_G_SETTILEOFFSET_EXT 0x4d
-#define PROBE_G_HDMESH_EXT        0x4e
-#define PROBE_G_CHRLIGHT_EXT      0x4f
 #define PROBE_G_MTX_FLOATS_EXT    0x20
 
 #define TILE 32
@@ -286,18 +284,18 @@ static void buildList(void)
     emitTexture(&g, standin);
     if (variant == 4) {
         const u32 s = (u32)(-2 * 512) & 0xffffu, t = (u32)(-1 * 512) & 0xffffu;
-        emit(&g, (uintptr_t)PROBE_G_SETTILEOFFSET_EXT << 24 | 0, (uintptr_t)(s << 16 | t));
+        emit(&g, (uintptr_t)G_SETTILEOFFSET_EXT << 24 | 0, (uintptr_t)(s << 16 | t));
     }
-    emit(&g, (uintptr_t)PROBE_G_SETDEPTHBIAS_EXT << 24, (uintptr_t)(u32)(s32)bias);
+    emit(&g, (uintptr_t)G_SETDEPTHBIAS_EXT << 24, (uintptr_t)(u32)(s32)bias);
     if (lit) {
-        emit(&g, (uintptr_t)PROBE_G_CHRLIGHT_EXT << 24 | 1, (uintptr_t)&light);
+        emit(&g, (uintptr_t)G_CHRLIGHT_EXT << 24 | 1, (uintptr_t)&light);
     }
-    emit(&g, (uintptr_t)PROBE_G_HDMESH_EXT << 24, (uintptr_t)(lit ? &meshDrawLit : &meshDraw));
+    emit(&g, (uintptr_t)G_HDMESH_EXT << 24, (uintptr_t)(lit ? &meshDrawLit : &meshDraw));
     if (lit) {
-        emit(&g, (uintptr_t)PROBE_G_CHRLIGHT_EXT << 24, 0);
+        emit(&g, (uintptr_t)G_CHRLIGHT_EXT << 24, 0);
     }
-    emit(&g, (uintptr_t)PROBE_G_SETDEPTHBIAS_EXT << 24, 0);
-    emit(&g, (uintptr_t)PROBE_G_SETTILEOFFSET_EXT << 24 | 0, 0);
+    emit(&g, (uintptr_t)G_SETDEPTHBIAS_EXT << 24, 0);
+    emit(&g, (uintptr_t)G_SETTILEOFFSET_EXT << 24 | 0, 0);
     gDPPipeSync(g++);
     gSPTexture(g++, 0, 0, 0, G_TX_RENDERTILE, G_OFF);
     gDPSetCombineMode(g++, G_CC_SHADE, G_CC_SHADE);

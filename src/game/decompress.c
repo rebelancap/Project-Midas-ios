@@ -39,9 +39,6 @@ u32 decompressdata(u8 *src, u8 *dst, struct huft *huffman_table)
   rz_inbuf = src;
   header_alias = &(*p);
   rz_outbuf = dst;
-#ifdef TARGET_N64
-  rz_hlist = huffman_table;
-#else
   /* PORT: callers pass a tiny stack local and the original let zlib_huft_build
    * grow its tables into stack scratch space, which overwrites live frames on
    * PC. So all callers are routed to a real workspace (gzip-1.2.4 inflate with
@@ -51,7 +48,6 @@ u32 decompressdata(u8 *src, u8 *dst, struct huft *huffman_table)
     (void)huffman_table;
     rz_hlist = s_huftWorkspace;
   }
-#endif
     
   if (((header_check = src[0]) != (*header_alias).unk00) || (src[1] != (*p).unk05))
   {
@@ -81,18 +77,10 @@ u32 decompressdata(u8 *src, u8 *dst, struct huft *huffman_table)
 }
 
 
-#ifdef PORT
-/* decompress.h (donor form) declares this uintptr_t under PORT; the s32
- * definition here truncated the live cursor (it can point at a stack
- * buffer, so no rebase can recover it) and mismatched the callers' ABI. */
-uintptr_t rzipGetSomething(void) {
-    return (uintptr_t)(rz_inbuf + rz_inptr);
+/* the input position after an inflate (a stack buffer may be above 4 GB on 64-bit, so a pointer) */
+u8 *rzipGetSomething(void) {
+    return (u8 *)(rz_inbuf + rz_inptr);
 }
-#else
-s32 rzipGetSomething(void) {
-    return (rz_inbuf + rz_inptr);
-}
-#endif
 
 
 

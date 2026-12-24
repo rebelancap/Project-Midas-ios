@@ -1,12 +1,11 @@
-/* gfx_tri_emit.inl - round 19 (docs/port-ios/28): a fragment of gfx_sp_tri1_v's body,
- * moved out of gfx_pc.cpp unchanged so that the Bean hdmesh replay
- * (gfx_hdm_fast_run) runs the SAME source text: the triangle's floats into
- * buf_vbo (the detail LOD fraction, then the three vertices).
- * Included twice in gfx_pc.cpp, both times inside a function whose locals
- * carry the names and types this text uses (used_textures, tex_width[2] ...,
- * tm, use_alpha, use_fog, use_pixfog, use_grayscale, comb, num_inputs,
- * clip_parameters, dec_pull, dec_pull_b, is_rect, v_arr, roc_vstart,
- * roc_fog_ofs, roc_pixfog_ofs and everything gfx_tri_consts.inl declares). Not a header: no guard. */
+/* gfx_tri_emit.inl - ours; round 19 (docs/port-ios/28), redone on upstream 1.1.0's
+ * body: a fragment of gfx_sp_tri1_v, UPSTREAM'S TEXT
+ * unchanged: one triangle's floats into buf_vbo (the detail LOD fraction, then the
+ * three vertices), shared with the Bean hdmesh replay (gfx_hdm_fast_run).
+ * Included twice, inside functions whose locals carry the names and types this text
+ * uses (used_textures, tc_* ..., use_fog, use_pixfog, use_grayscale, clip_parameters,
+ * dec_pull, dec_pull_b, v_arr, roc_vstart, roc_fog_ofs, roc_pixfog_ofs and everything
+ * gfx_tri_consts.inl declares). No include guard. */
     /* Detail texture LOD fraction, as the RDP computes it for G_TD_DETAIL: the
      * base texture's texel density at the N64's 240 lines, scaled per vertex
      * by depth and clamped to [min level, 1]. GE_DETAILHACK=1 uses a simple
@@ -63,6 +62,11 @@
         }
     }
 
+    static float detail_force = -2.0f;
+    if (detail_force < -1.5f) {
+        const char* e = getenv("GE_DETAILF");
+        detail_force = (e != NULL && e[0] != '\0') ? (float) atof(e) : -1.0f;
+    }
     for (int i = 0; i < 3; i++) {
         float z = v_arr[i]->z, w = v_arr[i]->w;
         if (dec_pull && w > 4.0f * ge_dec_pull) {
@@ -127,54 +131,62 @@
             buf_vbo[buf_vbo_len++] = gray[3];
         }
 
-        for (int j = 0; j < num_inputs; j++) {
-            for (int k = 0; k < nk; k++) {
-                const struct RGBA* color;
-                struct RGBA tmp;
-                switch (cin[j][k].kind) {
-                    case 1:
-                        color = &v_arr[i]->color;
-                        break;
-                    case 2:
-                        tmp.r = tmp.g = tmp.b = v_arr[i]->color.a;
-                        tmp.a = 0;
-                        color = &tmp;
-                        break;
-                    case 3: {
-                        if (ge_detf_on) {
-                            /* a detail draw: the RDP's fraction (above). GE_DETAILF=<0..1>
-                             * forces it (diagnostic: 0 = the detail texture alone, 1 = the base) */
-                            static float force = -2.0f;
-                            if (force < -1.5f) {
-                                const char* e = getenv("GE_DETAILF");
-                                force = (e != NULL && e[0] != '\0') ? (float) atof(e) : -1.0f;
-                            }
-                            tmp.r = tmp.g = tmp.b = tmp.a = (uint8_t) ((force >= 0.0f ? force : ge_detf[i]) * 255.f + 0.5f);
-                            color = &tmp;
-                            break;
-                        }
+        for (uint32_t si = 0; si < cin_n; si++) {
+            const struct GeCinSlot& sl = cin_slot[si];
+            uint8_t val;
+            switch (sl.kind) {
+                case 1: {
+                    const struct RGBA& color = v_arr[i]->color;
+                    if (sl.k == 0) {
+                        buf_vbo[buf_vbo_len++] = ge_b2f[color.r];
+                        buf_vbo[buf_vbo_len++] = ge_b2f[color.g];
+                        buf_vbo[buf_vbo_len++] = ge_b2f[color.b];
+                    } else {
+                        buf_vbo[buf_vbo_len++] = ge_b2f[color.a];
+                    }
+                    continue;
+                }
+                case 2: /* shade alpha: rgb = a, a = 0 */
+                    if (sl.k == 0) {
+                        const float a = ge_b2f[v_arr[i]->color.a];
+                        buf_vbo[buf_vbo_len++] = a;
+                        buf_vbo[buf_vbo_len++] = a;
+                        buf_vbo[buf_vbo_len++] = a;
+                    } else {
+                        buf_vbo[buf_vbo_len++] = ge_b2f[0];
+                    }
+                    continue;
+                case 3:
+                    if (ge_detf_on) {
+                        /* a detail draw: the RDP's fraction (above). GE_DETAILF=<0..1>
+                         * forces it (diagnostic: 0 = the detail texture alone, 1 = the base) */
+                        val = (uint8_t) ((detail_force >= 0.0f ? detail_force : ge_detf[i]) * 255.f + 0.5f);
+                    } else {
                         // HACK: very roughly eyeballed based on the carpets in
                         // Defection; this should be calculated per pixel. (GE:
                         // only non-detail LOD draws reach this now, and those
                         // bind one tile to both slots, so the fraction cannot
                         // show.)
                         const float distance_frac = std::max(0.f, std::min(w / 1024.f, 1.f));
-                        tmp.r = tmp.g = tmp.b = tmp.a = (0.7f + distance_frac * 0.3f) * 255.f;
-                        color = &tmp;
-                        break;
+                        val = (uint8_t) ((0.7f + distance_frac * 0.3f) * 255.f);
                     }
-                    default:
-                        color = &cin[j][k].c;
-                        break;
-                }
-                if (k == 0) {
-                    buf_vbo[buf_vbo_len++] = ge_b2f[color->r];
-                    buf_vbo[buf_vbo_len++] = ge_b2f[color->g];
-                    buf_vbo[buf_vbo_len++] = ge_b2f[color->b];
-                } else {
-                    buf_vbo[buf_vbo_len++] = ge_b2f[color->a];
-                }
+                    if (sl.k == 0) {
+                        buf_vbo[buf_vbo_len++] = ge_b2f[val];
+                        buf_vbo[buf_vbo_len++] = ge_b2f[val];
+                        buf_vbo[buf_vbo_len++] = ge_b2f[val];
+                    } else {
+                        buf_vbo[buf_vbo_len++] = ge_b2f[val];
+                    }
+                    continue;
+                default: /* a constant, already a float */
+                    if (sl.k == 0) {
+                        buf_vbo[buf_vbo_len++] = sl.c[0];
+                        buf_vbo[buf_vbo_len++] = sl.c[1];
+                        buf_vbo[buf_vbo_len++] = sl.c[2];
+                    } else {
+                        buf_vbo[buf_vbo_len++] = sl.c[0];
+                    }
+                    continue;
             }
         }
     }
-

@@ -38,6 +38,8 @@ branchdiff_report.txt
 !/assets/image_externs.h
 !/assets/romfiles2.s
 !/assets/oddtextures.c
+# the port's own pictures (portraits, heads, TE arena photos: releases/stage_pictures.ps1) - no ROM bytes
+!/assets/pictures/
 !/assets/oddtextures.h
 !/assets/animationtable_data.c
 !/assets/animationtable_data.h
@@ -274,17 +276,11 @@ build_deck/
 
 # Local-only developer back-story notes (debug history moved out of source comments)
 docs/devnotes/
-
-# the docs live in the private repo
-/docs/
+port_check_*
+build_*/
 
 # macOS arm64 AppleClang spike build (docs/port-ios/03-appleclang-spike.md)
 build-mac/
-
-# Our iOS-port docs are tracked (upstream keeps its docs in a private repo)
-!/docs/
-/docs/*
-!/docs/port-ios/
 
 # iOS dependency symlinks (scripts/bootstrap-deps.sh, work/deps-PROVENANCE.md)
 /work/
@@ -323,4 +319,5 @@ ota/
 artifacts/
 scripts/vision3d-*
 scripts/port/merge/
+scripts/port/fold/
 dist/

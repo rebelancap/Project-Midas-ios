@@ -114,7 +114,7 @@ SKIP = re.compile(r"^\s*(return|else|if|while|for|switch|do|case|typedef|sizeof|
 
 
 def norm(t):
-    t = re.sub(r"\b(extern|inline|const|volatile|struct|enum|union|register)\b", " ", t)
+    t = re.sub(r"\b(extern|inline|const|volatile|struct|enum|union|register|PORT_NOEXPORT)\b", " ", t)
     star = t.count("*")
     base = " ".join(t.replace("*", " ").split())
     return ALIAS.get(base, base) + "*" * star

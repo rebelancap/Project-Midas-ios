@@ -1,6 +1,7 @@
 #!/bin/bash
-# bootstrap-deps.sh - recreate the gitignored iOS dependency SYMLINKS under
-# work/ (nothing is copied: ~/dev/CLAUDE.md disk rules).
+# bootstrap-deps.sh - recreate the gitignored dependencies under work/: ANGLE as
+# SYMLINKS into sibling projects (nothing is copied)
+# and SDL3 as real dirs, built here by scripts/build-sdl3.sh when missing.
 #
 # Adapted from GoldenEye-Decomp-ios scripts/bootstrap-deps.sh (round 9a,
 # docs/port-ios/16-round9a-ios-engine.md). Round 30 (Phase 5) adds the donor's
@@ -14,33 +15,31 @@ link() { [ -e "$2" ] || { echo "MISSING source: $2" >&2; exit 1; }; ln -sfn "$2"
 link angle-include        "$HOME/dev/realrtcw-ios/work/angle/include"
 link angle-ios-simulator  "$HOME/dev/realrtcw-ios/work/angle/out/ios-arm64-simulator"
 link angle-ios-device     "$HOME/dev/realrtcw-ios/work/angle/out/ios-arm64-device"
-link deps-iphonesimulator "$HOME/dev/dhewm3-ios/work/deps-iphonesimulator"
-link deps-iphoneos        "$HOME/dev/dhewm3-ios/work/deps-iphoneos"
-# visionOS (round 30). ANGLE xrOS slices from the same checkout (minos 26.0);
-# SDL2 2.32.8 for xrOS from perfect-dark-ios, built there by the SAME recipe
-# this repo carries as scripts/build-sdl2-visionos.sh +
-# patches/sdl2/visionos-compat.patch (PD D-026). If PD's copy ever goes away,
-# rebuild here with `scripts/build-sdl2-visionos.sh {xros,xrsimulator}` (it
-# writes real dirs at these same names - delete the symlinks first).
+# SDL3 (since 1.1.0). Only the slices that are missing are built (about 15 s each;
+# the tarball is fetched once). The SDL2 links of 1.0.3 (work/deps-{iphoneos,
+# iphonesimulator,xros,xrsimulator}) are neither made nor touched here any more.
+sdl3() {
+	local s need=()
+	for s in "$@"; do
+		[ -f "work/deps-sdl3-$s/lib/libSDL3.a" ] || need+=("$s")
+	done
+	[ ${#need[@]} -eq 0 ] && { echo "SDL3 present: $*"; return 0; }
+	scripts/build-sdl3.sh "${need[@]}"
+}
+sdl3 macosx iphoneos iphonesimulator
+# visionOS (round 30). ANGLE xrOS slices from the same checkout (minos 26.0).
 vision_deps() {
 	local src
 	for src in "$HOME/dev/realrtcw-ios/work/angle/out/visionos-arm64-simulator" \
 	           "$HOME/dev/realrtcw-ios/work/angle/out/visionos-arm64-device"; do
 		[ -e "$src" ] || { echo "no xrOS ANGLE slice at $src"; return 1; }
 	done
-	if [ ! -e work/deps-xrsimulator ] || [ ! -e work/deps-xros ]; then
-		for src in "$HOME/dev/perfect-dark-ios/work/deps-xrsimulator" \
-		           "$HOME/dev/perfect-dark-ios/work/deps-xros"; do
-			[ -e "$src" ] || { echo "no xrOS SDL2 at $src (scripts/build-sdl2-visionos.sh builds it)"; return 1; }
-		done
-	fi
 	return 0
 }
 if reason="$(vision_deps)"; then
 	link angle-visionos-simulator "$HOME/dev/realrtcw-ios/work/angle/out/visionos-arm64-simulator"
 	link angle-visionos-device    "$HOME/dev/realrtcw-ios/work/angle/out/visionos-arm64-device"
-	[ -e work/deps-xrsimulator ] || link deps-xrsimulator "$HOME/dev/perfect-dark-ios/work/deps-xrsimulator"
-	[ -e work/deps-xros ]        || link deps-xros        "$HOME/dev/perfect-dark-ios/work/deps-xros"
+	sdl3 xros xrsimulator || echo "visionOS deps: build-sdl3.sh failed" >&2
 	# Its OWN xcframework pair (D-341): work/angle-xcframeworks (iOS) is shared
 	# with every worktree's iOS build and is never rewritten from here.
 	if [ ! -d work/angle-xcframeworks-visionos/libEGL.xcframework ]; then
@@ -51,19 +50,18 @@ else
 	echo "visionOS deps skipped: $reason" >&2
 fi
 cat > work/deps-PROVENANCE.md <<'EOP'
-# work/ dependency symlinks - provenance
+# work/ dependencies - provenance
 
-All created by `scripts/bootstrap-deps.sh`; all are SYMLINKS into sibling
-projects, nothing is copied, and every one is safe to delete (rerun the
-script to restore them). Same sources as ~/dev/GoldenEye-Decomp-ios.
+All created by `scripts/bootstrap-deps.sh`, and every one is safe to delete
+(rerun the script to restore it). The ANGLE entries are SYMLINKS into sibling
+projects (the same sources as ~/dev/GoldenEye-Decomp-ios); SDL3 is built here
+(last section).
 
 - `angle-include` -> ~/dev/realrtcw-ios/work/angle/include (ANGLE EGL/GLES
   headers; the 18 GB ANGLE checkout keeps its own PROVENANCE there).
 - `angle-ios-simulator`, `angle-ios-device` -> that checkout's
   `out/ios-arm64-{simulator,device}` (libEGL.framework + libGLESv2.framework,
   Metal backend).
-- `deps-iphonesimulator`, `deps-iphoneos` -> ~/dev/dhewm3-ios/work/deps-*
-  (static SDL2 2.32.8 + headers, minos 15.0).
 
 zlib comes from the iOS SDK (`usr/lib/libz.tbd`); nothing is searched for on
 the host.
@@ -71,13 +69,18 @@ the host.
 visionOS (round 30, Phase 5; optional, skipped with a reason if absent):
 - `angle-visionos-{simulator,device}` -> the same ANGLE checkout's
   `out/visionos-arm64-*` (platform 12 / 11, minos 26.0).
-- `deps-{xrsimulator,xros}` -> ~/dev/perfect-dark-ios/work/deps-* (SDL2
-  2.32.8 static + PD's visionos-compat.patch, SDL_OPENGLES/SDL_HIDAPI OFF,
-  platform 12 / 11, minos 26.0). Rebuild recipe if PD's copy goes away:
-  `scripts/build-sdl2-visionos.sh` (clones release-2.32.8 into
-  work/sdl2-visionos/src, ~60 MB).
 - `angle-xcframeworks-visionos/` is a real dir, built locally by
   `scripts/make-angle-xcframeworks.sh visionos` (small wrappers around the
   two slices above); safe to delete.
+
+SDL2 2.32.8, 1.0.3 and older ONLY (nothing on the 1.1.0 tree reads it, and only
+the bootstrap-deps.sh of those versions makes the links):
+- `deps-iphonesimulator`, `deps-iphoneos` -> ~/dev/dhewm3-ios/work/deps-*
+  (minos 15.0).
+- `deps-{xrsimulator,xros}` -> ~/dev/perfect-dark-ios/work/deps-* (PD's
+  visionos-compat.patch, platform 12 / 11, minos 26.0). Rebuild recipe if PD's
+  copy goes away: `scripts/build-sdl2-visionos.sh` of 1.0.3.
 EOP
+# The file was just rewritten from scratch: put build-sdl3.sh's section back.
+scripts/build-sdl3.sh provenance
 echo OK

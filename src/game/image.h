@@ -100,18 +100,12 @@ struct texcacheitem {
 };
 
 extern struct texcacheitem g_TexCacheItems[];
-#if defined(PORT) || !defined(TARGET_N64)
-/* D85: real storage, not a pointer -- see the definition in image.c. */
-/* Midas/donor convergent fix (Midas had a g_PortGlobalTexPool struct with a
- * ptr_texture_alloc_start macro alias; same storage, every use already took
- * &ptr_texture_alloc_start). One definition for every PC build. */
-extern struct texpool ptr_texture_alloc_start;
-#else
-extern struct texpool *ptr_texture_alloc_start;
-#endif
-#ifndef TARGET_N64
-#define PORT_TEXTURES_MAX 8192 /* capacity of g_Textures on PC (2699 stock + sentinel, with headroom) */
-#endif
+/* the global pool is a REAL struct on PC (see image.c: bss adjacency
+ * overlay); every &ptr_texture_alloc_start use resolves to its address */
+extern struct texpool g_PortGlobalTexPool;
+#define ptr_texture_alloc_start (g_PortGlobalTexPool)
+#define PORT_TEXTURES_MAX 8192 /* capacity of g_Textures on PC (2699 stock + sentinel; mods may carry more) */
+void portTexModPhotoSet(s32 frame, const u8 *bytes, u32 len);
 extern struct image_entry g_Textures[];
 #ifdef PORT
 

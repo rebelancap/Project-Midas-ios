@@ -1,18 +1,18 @@
 // Imported from GoldenEye-Decomp-ios app/gfx/gfx_angle_egl.mm (55a3a9c8), round 9a
 // (docs/port-ios/16-round9a-ios-engine.md), verbatim below this note. Midas
 // differs from the donor in one way that matters here: the game loop runs on
-// the host main thread (SDL_main), and GL moves to a second thread only when
+// the host main thread, and GL moves to a second thread only when
 // [display] render_thread is on (port/src/video.c portRenderThreadStart), which
 // rebinds through gfx_sdl_gl_make_current/release_current -> geAngleMakeCurrent/
-// geAngleReleaseContext (port/fast3d/gfx_sdl2.cpp, GE_GL_ANGLE arms).
+// geAngleReleaseContext (port/fast3d/gfx_sdl3.cpp, GE_GL_ANGLE arms).
 //
 // gfx_angle_egl.mm — the ANGLE/EGL context seam for GoldenEye 64 on iOS.
 //
-// The port's window manager (engine/port/fast3d/gfx_sdl2.cpp) normally asks SDL
+// The port's window manager (port/fast3d/gfx_sdl3.cpp) normally asks SDL
 // for a GL context. On Apple that context is either desktop GL 4.1 (macOS,
 // deprecated) or EAGL (iOS, deprecated; absent on visionOS), so this port's
 // substrate is ANGLE: a real OpenGL ES 3.0 context served by ANGLE's Metal
-// backend, which SDL2 cannot hand us through SDL_GL_*. This file creates it.
+// backend, which our SDL cannot hand us through SDL_GL_*. This file creates it.
 // D-004: inherited from perfect-dark-ios, not re-spiked.
 //
 // Shape, the family's:
@@ -48,7 +48,11 @@
 #include <stdio.h>
 #include <math.h>
 
-#include <SDL.h>
+#include <SDL3/SDL.h>
+#include <TargetConditionals.h>
+#if TARGET_OS_IPHONE
+#import <UIKit/UIKit.h>
+#endif
 
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
@@ -267,6 +271,83 @@ extern "C" void geAngleSetRenderScalePercent(int pct)
 	}
 }
 
+#if TARGET_OS_IPHONE
+/** SDL's own choice (UIKit_GetActiveWindowScene): active, else inactive, else any. */
+static UIWindowScene *geAngleWindowScene(void)
+{
+	UIWindowScene *inactive = nil, *any = nil;
+	for (UIScene *sc in UIApplication.sharedApplication.connectedScenes) {
+		if (![sc isKindOfClass:UIWindowScene.class]) {
+			continue;
+		}
+		UIWindowScene *ws = (UIWindowScene *)sc;
+		if (ws.activationState == UISceneActivationStateForegroundActive) {
+			return ws;
+		}
+		if (ws.activationState == UISceneActivationStateForegroundInactive && !inactive) {
+			inactive = ws;
+		}
+		if (!any) {
+			any = ws;
+		}
+	}
+	return inactive ? inactive : any;
+}
+#endif
+
+/**
+ * Create the window geAngleInit wants (1.1.0). Main thread, hidden; the
+ * caller shows it after geAngleInit, as before. NULL on failure, SDL_GetError().
+ *
+ * On iOS and visionOS the caller's position, size and fullscreen/maximized
+ * flags are ignored on purpose, because SDL3 acts on them where SDL2 did not:
+ *   - visionOS: creating (or resizing) an SDL window asks the SCENE to take the
+ *     SDL window's size, so a size out of midas.ini would resize the player's
+ *     window. The scene's own current size makes that request a no-op.
+ *   - visionOS: the view's origin is the SDL window's x/y, so anything but 0,0
+ *     shifts the picture inside the window.
+ * BORDERLESS keeps the status bar and the home indicator away, as 1.0.3's
+ * default borderless mode did; RESIZABLE is the configuration that was tested.
+ */
+extern "C" SDL_Window *geAngleCreateWindow(const char *title, int x, int y, int w, int h, SDL_WindowFlags flags)
+{
+	flags &= ~(SDL_WindowFlags)SDL_WINDOW_OPENGL;
+	flags |= SDL_WINDOW_METAL | SDL_WINDOW_HIDDEN;
+
+	SDL_PropertiesID props = SDL_CreateProperties();
+	if (!props) {
+		return NULL;
+	}
+#if TARGET_OS_IPHONE
+	flags &= ~(SDL_WindowFlags)(SDL_WINDOW_FULLSCREEN | SDL_WINDOW_MAXIMIZED | SDL_WINDOW_MINIMIZED);
+	flags |= SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_RESIZABLE | SDL_WINDOW_BORDERLESS;
+	x = y = 0;
+	UIWindowScene *scene = geAngleWindowScene();
+	if (scene) {
+#if TARGET_OS_VISION
+		const CGSize sz = scene.effectiveGeometry.coordinateSpace.bounds.size;
+#else
+		const CGSize sz = scene.coordinateSpace.bounds.size;
+#endif
+		if (sz.width > 1.0 && sz.height > 1.0) {
+			w = (int)lround(sz.width);
+			h = (int)lround(sz.height);
+		}
+		SDL_SetPointerProperty(props, SDL_PROP_WINDOW_CREATE_WINDOWSCENE_POINTER, (__bridge void *)scene);
+	}
+	fprintf(stderr, "projectmidas: SDL window %dx%d pt at 0,0 on %s\n", w, h, scene ? "the window scene" : "NO SCENE");
+#endif
+	SDL_SetStringProperty(props, SDL_PROP_WINDOW_CREATE_TITLE_STRING, title);
+	SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_X_NUMBER, x);
+	SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_Y_NUMBER, y);
+	SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, w);
+	SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, h);
+	SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_FLAGS_NUMBER, (Sint64)flags);
+	SDL_Window *wnd = SDL_CreateWindowWithProperties(props);
+	SDL_DestroyProperties(props);
+	return wnd;
+}
+
 extern "C" int geAngleInit(SDL_Window *wnd, char *errbuf, int errlen)
 {
 #define FAIL(...) do { snprintf(errbuf, errlen, __VA_ARGS__); return 0; } while (0)
@@ -286,7 +367,7 @@ extern "C" int geAngleInit(SDL_Window *wnd, char *errbuf, int errlen)
 		pw = (int)lround(s_layer.drawableSize.width);
 		ph = (int)lround(s_layer.drawableSize.height);
 	} else {
-		SDL_Metal_GetDrawableSize(wnd, &pw, &ph);
+		SDL_GetWindowSizeInPixels(wnd, &pw, &ph);
 	}
 
 	PFNEGLGETPLATFORMDISPLAYEXTPROC getPlatformDisplayEXT =
@@ -306,7 +387,7 @@ extern "C" int geAngleInit(SDL_Window *wnd, char *errbuf, int errlen)
 		FAIL("eglInitialize failed: 0x%x", eglGetError());
 	}
 
-	// Depth 24 + stencil 8 is what gfx_sdl2 asks SDL for, and gfx_opengl's
+	// Depth 24 + stencil 8 is what gfx_sdl3 asks SDL for, and gfx_opengl's
 	// default-framebuffer path assumes both are there.
 	EGLint cfga[] = {
 		EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
@@ -430,14 +511,14 @@ extern "C" void geAngleGetDrawableSize(int *w, int *h)
 }
 
 // The layer does not follow the window on its own; the port resizes on
-// SDL_WINDOWEVENT_SIZE_CHANGED and then asks us how big the drawable now is.
+// SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED and then asks us how big the drawable now is.
 extern "C" void geAngleResized(SDL_Window *wnd)
 {
 	if (geAngleApplyRenderScale()) {
 		return;
 	}
 	int pw = 0, ph = 0;
-	SDL_Metal_GetDrawableSize(wnd, &pw, &ph);
+	SDL_GetWindowSizeInPixels(wnd, &pw, &ph);
 	if (s_layer && pw > 0 && ph > 0) {
 		s_layer.drawableSize = CGSizeMake(pw, ph);
 	}
@@ -495,7 +576,7 @@ extern "C" void geAngleSwapBuffers(void)
 	if (s_vision3d) {
 		/* In 3D the present IS the publish: no surface to swap, and the
 		 * compositor picks the finished eye up from the ring (PD D-048). The
-		 * display-link pacer above this call (gfx_sdl2.cpp
+		 * display-link pacer above this call (gfx_sdl3.cpp
 		 * geIosPacingWaitForPresent) still bounds the engine in M2; M3 makes
 		 * the compositor the clock (plan §2.6). */
 		const double t0 = geAngleNowMs();

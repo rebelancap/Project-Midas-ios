@@ -88,9 +88,14 @@ void gfx_opengl_hdg_stats(struct GfxHdgGlStats* s);
  * draw (true = built or already there) */
 bool gfx_opengl_hdg_prewarm(struct ShaderProgram* prg);
 /* a prewarm-list entry whose id1 carries this bit names the HD twin of the
- * program (id0, id1 without it) - gfx_cc.h leaves bits 28-31 of id1 to the
- * port and uses 28-30 */
-#define GFX_HDG_LIST_BIT 0x80000000u
+ * program (id0, id1 without it). It exists in shaders.txt and in the prewarm
+ * walk only, never in a program's id. Bit 27: bits 28-31 are upstream's shader
+ * options (1.1.0 took 31, SHADER_OPT_GE_XLU_CUT, which is where this was until
+ * 1.1.0) and gfx_cc.h bans options from 16-27, because gfx_sp_tri1 clears
+ * them. gfx_shader_prewarm_load turns an old list's bit-31 entries into
+ * this form (those with SHADER_OPT_ALPHA read as programs with the option:
+ * prewarmed, harmless). */
+#define GFX_HDG_LIST_BIT 0x08000000u
 
 #ifdef __cplusplus
 }
